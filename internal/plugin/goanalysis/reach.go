@@ -1305,9 +1305,12 @@ func packagesResolveOffline(ctx context.Context, buildDir string, env []string) 
 
 // reconcileGraph is the call graph Reachability reconciles paths against, with what reflection's
 // calls reach (reflectReach) by package path and symbol name. ReflectReach is nil when it is unknown.
+// ProgramReach is the program view's bound past branches on dead fields (programReachOf), nil when
+// no field is dead or the reach is unknown; a summary graph does not carry it.
 type reconcileGraph struct {
 	CallGraph    plugin.CallGraphResult `json:"call_graph"`
 	ReflectReach map[string][]string    `json:"reflect_reach"`
+	ProgramReach *programReach          `json:"program_reach,omitempty"`
 }
 
 // reconcileSummary is the part of a reconcileGraph a result with no path reads: reconcile reads
@@ -1375,7 +1378,7 @@ func computeReconcileGraph(load func() (*LoadResult, error), known []string) ([]
 	if err != nil {
 		return nil, err
 	}
-	reasons, reach, err := reflectReachOf(loaded, known)
+	reasons, reach, program, err := reachesOf(loaded, known)
 	if err != nil {
 		return nil, err
 	}
@@ -1384,7 +1387,7 @@ func computeReconcileGraph(load func() (*LoadResult, error), known []string) ([]
 			cg.Partiality = withReason(cg.Partiality, r)
 		}
 	}
-	return json.Marshal(reconcileGraph{CallGraph: cg, ReflectReach: reach})
+	return json.Marshal(reconcileGraph{CallGraph: cg, ReflectReach: reach, ProgramReach: program})
 }
 
 func decodeReconcileGraph(b []byte) (reconcileGraph, error) {

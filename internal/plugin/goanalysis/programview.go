@@ -2,6 +2,8 @@ package goanalysis
 
 import (
 	"context"
+	"fmt"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -71,7 +73,7 @@ func programView(ctx context.Context, res, evidence plugin.ReachabilityResult, s
 	for i, m := range mains {
 		patterns[i] = m.PkgPath
 	}
-	if tracedFromMain(scanned.findings, patterns) {
+	if tracedFromMain(scanned.findings, patterns) && (g.ProgramReach == nil || len(g.ProgramReach.Dead) == 0) {
 		return nil
 	}
 	out, err := runCached(ctx, "govulncheck-programs", append(append([]string{buildDir}, env...), patterns...), func() ([]byte, error) {
@@ -85,13 +87,17 @@ func programView(ctx context.Context, res, evidence plugin.ReachabilityResult, s
 		return nil
 	}
 	ruled := evidenceResult(prog.findings, g.CallGraph, env)
+	reach := g.ReflectReach
+	if ruled.Refutation == nil && len(ruled.Paths) > 0 {
+		ruled, reach = prunedRefutation(prog.findings, g, env)
+	}
 	if ruled.Refutation == nil || len(ruled.Paths) > 0 || ruled.Refutation.Package != library.Package ||
 		programRunPartial(ruled.Partiality, ruled.Refutation.Package) {
 		return nil
 	}
 	run := ruled.Partiality
 	ruled = withholdForLeftOutFiles(ctx, ruled, scanned, loaded.Packages, loaded.buildRelease(), buildDir, env)
-	ruled = withholdForReflectReach(ruled, scanned, g.ReflectReach)
+	ruled = withholdForReflectReach(ruled, scanned, reach)
 	if ruled.Refutation == nil {
 		return nil
 	}
@@ -101,7 +107,7 @@ func programView(ctx context.Context, res, evidence plugin.ReachabilityResult, s
 	var scopes []string
 	for _, m := range findingModules(slices.Concat(scanned.findings, prog.findings)) {
 		if other := "pkg:golang/" + m; other != library.Package {
-			scope, ok := programRulesOut(ctx, ruled, run, other, scanned, loaded, g, buildDir, env)
+			scope, ok := programRulesOut(ctx, ruled, run, other, scanned, loaded, reach, buildDir, env)
 			if !ok {
 				return nil
 			}
@@ -129,8 +135,8 @@ func programView(ctx context.Context, res, evidence plugin.ReachabilityResult, s
 // scope that check stated, for the view's detail to carry; any other change to the refutation does
 // not rule the module out. run is the program run's partiality before those checks ran for the
 // refuted module: a scope they kept the refutation with is that module's, not a step the run left
-// undone for this one.
-func programRulesOut(ctx context.Context, ruled plugin.ReachabilityResult, run plugin.Partiality, module string, scanned vulnScan, loaded *LoadResult, g reconcileGraph, buildDir string, env []string) (string, bool) {
+// undone for this one. reach is the bound the view rules reflection's calls out by.
+func programRulesOut(ctx context.Context, ruled plugin.ReachabilityResult, run plugin.Partiality, module string, scanned vulnScan, loaded *LoadResult, reach map[string][]string, buildDir string, env []string) (string, bool) {
 	if programRunPartial(run, module) {
 		return "", false
 	}
@@ -139,7 +145,7 @@ func programRulesOut(ctx context.Context, ruled plugin.ReachabilityResult, run p
 	one := ruled
 	one.Refutation = &r
 	one = withholdForLeftOutFiles(ctx, one, scanned, loaded.Packages, loaded.buildRelease(), buildDir, env)
-	one = withholdForReflectReach(one, scanned, g.ReflectReach)
+	one = withholdForReflectReach(one, scanned, reach)
 	if one.Refutation == nil {
 		return "", false
 	}
@@ -190,4 +196,81 @@ func tracedFromMain(findings []vulnFinding, pkgs []string) bool {
 	return slices.ContainsFunc(findings, func(f vulnFinding) bool {
 		return len(f.Trace) > 0 && f.Trace[0].Function != "" && slices.Contains(pkgs, f.Trace[len(f.Trace)-1].Package)
 	})
+}
+
+// prunedRefutation rules on a program run that found call paths when every one of them runs through a
+// function that branches on a dead field (g.ProgramReach.Dead): the branch only ever goes the way the
+// field's zero value does, so that path may never run. It returns a refutation of the module the run
+// matched, and the bound the view must then rule every module out by: everything the programs can
+// run past those branches (g.ProgramReach.Symbols), reflection's calls included, in place of what
+// reflection's calls alone reach. The view's other checks still apply. It returns no refutation when
+// the bound is unknown or a path passes no such function.
+func prunedRefutation(findings []vulnFinding, g reconcileGraph, env []string) (plugin.ReachabilityResult, map[string][]string) {
+	if g.ProgramReach == nil {
+		return plugin.ReachabilityResult{}, nil
+	}
+	fields, ok := deadOnEveryTrace(findings, g.ProgramReach.Dead)
+	if !ok {
+		return plugin.ReachabilityResult{}, nil
+	}
+	r := moduleRefutation(findings, env)
+	if r == nil {
+		return plugin.ReachabilityResult{}, nil
+	}
+	module, version := "", ""
+	for _, f := range findings {
+		if len(f.Trace) > 0 && "pkg:golang/"+f.Trace[0].Module == r.Package {
+			module, version = f.Trace[0].Module, f.Trace[0].Version
+			break
+		}
+	}
+	named := fields
+	if len(named) > 5 {
+		named = append(slices.Clone(named[:5]), fmt.Sprintf("%d more", len(fields)-5))
+	}
+	r.Detail = fmt.Sprintf("govulncheck matched the advisory to %s %s, and every call path it found runs through a branch on %s, which no code in the build sets, so the branch only ever goes the way its zero value (false) does; past those branches, no code the programs can run reaches the vulnerable functions (GOOS=%s GOARCH=%s, %s, tests excluded)",
+		module, version, strings.Join(named, ", "), envOr(env, "GOOS", runtime.GOOS), envOr(env, "GOARCH", runtime.GOARCH), tagsDetail(goflagsTags(env)))
+	return plugin.ReachabilityResult{Partiality: reconcile(nil, g.CallGraph, false), Refutation: r}, g.ProgramReach.Symbols
+}
+
+// deadOnEveryTrace reports whether every symbol finding's trace passes a function that branches on a
+// dead field, and returns those fields.
+func deadOnEveryTrace(findings []vulnFinding, dead []deadBranch) ([]string, bool) {
+	sites := map[string][]string{}
+	for _, d := range dead {
+		for _, fn := range d.Funcs {
+			sites[fn] = append(sites[fn], d.Field)
+		}
+	}
+	used := map[string]bool{}
+	traced := false
+	for _, f := range findings {
+		if len(f.Trace) == 0 || f.Trace[0].Function == "" {
+			continue
+		}
+		traced = true
+		hit := false
+		for _, fr := range f.Trace {
+			for _, field := range sites[frameSymbol(fr)] {
+				used[field] = true
+				hit = true
+			}
+		}
+		if !hit {
+			return nil, false
+		}
+	}
+	return sortedKeys(used), traced
+}
+
+// frameSymbol names a trace frame as programReach names a function: its package path, and "F" or
+// "T.M" with any pointer and type arguments dropped; a function literal is named for the function
+// declaring it.
+func frameSymbol(fr vulnFrame) string {
+	name, _, _ := strings.Cut(fr.Function, "$")
+	if recv := strings.TrimPrefix(fr.Receiver, "*"); recv != "" {
+		recv, _, _ = strings.Cut(recv, "[")
+		name = recv + "." + name
+	}
+	return fr.Package + " " + name
 }

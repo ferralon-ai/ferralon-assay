@@ -43,20 +43,27 @@ var (
 //
 // known lists packages a partial govulncheck run could not load (partialRun.readImports).
 func reflectReachOf(res *LoadResult, known []string) (reasons []string, reach map[string][]string, err error) {
+	reasons, reach, _, err = reachesOf(res, known)
+	return reasons, reach, err
+}
+
+// reachesOf is reflectReachOf with the program view's pruned bound (programReachOf) beside it, built
+// over the same program; that bound is nil whenever the reach is.
+func reachesOf(res *LoadResult, known []string) (reasons []string, reach map[string][]string, program *programReach, err error) {
 	sp, err := buildSSAWith(res, ssautil.AllPackages)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	reasons, reach = sp.reflectReach()
+	reasons, reach, handed := sp.reflectReach()
 	// AllPackages builds no bodies for a package that does not type-check, or for one importing it, so
 	// what the fixpoint did not see there is unknown: the reach is too. A package in known, and so every
 	// package importing it, lies in the partial run's Hidden closure. Each binary holding one is built
 	// from Hidden alone, and every other binary's code was all seen, so the reach still stands for a
 	// module Hidden holds no package of; a refutation of any other is withheld (withholdForPartialRun).
 	if incompleteLoad(res.Packages, known) {
-		reach = nil
+		return reasons, nil, nil, nil
 	}
-	return reasons, reach, nil
+	return reasons, reach, sp.programReachOf(handed), nil
 }
 
 // reflectReach finds the functions the program can run through calls the call graph cannot follow
@@ -81,7 +88,9 @@ func reflectReachOf(res *LoadResult, known []string) (reasons []string, reach ma
 // Each of those becomes live in turn, until nothing changes. It returns the reasons runTimeCallees
 // declares for the live functions, and what the roots of those calls reach outside govulncheck's own
 // entry points, by package path and vulnerability-database symbol name ("F", "T.M").
-func (s *ssaProgram) reflectReach() (reasons []string, reach map[string][]string) {
+//
+// It also returns the types reflection can hand out, whose fields reflection may set.
+func (s *ssaProgram) reflectReach() (reasons []string, reach map[string][]string, handed *typeutil.Map) {
 	f := &reflectFixpoint{
 		s:       s,
 		live:    map[*ssa.Function]bool{},
@@ -104,7 +113,7 @@ func (s *ssaProgram) reflectReach() (reasons []string, reach map[string][]string
 			start = append(start, fn)
 		}
 	}
-	return sortedKeys(f.reasons), s.reachedSymbols(start)
+	return sortedKeys(f.reasons), s.reachedSymbols(start), &f.types
 }
 
 type reflectFixpoint struct {
@@ -124,6 +133,13 @@ type reflectFixpoint struct {
 	methods typeutil.Map // *types.Signature → map[string][]*ssa.Function
 	// exported holds every exported method of those types, for when the method gate opens.
 	exported []*ssa.Function
+	// dead, when set, prunes the fixpoint (programReachOf): a branch a dead field decides runs only
+	// the way that field's zero value goes, so only the blocks liveBlocks keeps are read. blocks
+	// caches those per function, and sites records the live functions each dead field decides a
+	// branch in.
+	dead   map[*types.Var]bool
+	blocks map[*ssa.Function][]*ssa.BasicBlock
+	sites  map[*types.Var]map[string]bool
 	// valued holds the functions live code uses as values; dynamic holds the signatures live code
 	// calls a function value with, mapped to whether it does.
 	valued     []*ssa.Function
@@ -151,7 +167,7 @@ func (f *reflectFixpoint) drain() {
 		fn := f.queue[0]
 		f.queue = f.queue[1:]
 		f.scan(fn)
-		for _, callee := range staticCallees(fn) {
+		for _, callee := range f.callees(fn) {
 			f.visit(callee)
 		}
 	}
@@ -179,7 +195,7 @@ func (f *reflectFixpoint) scan(fn *ssa.Function) {
 		}
 	}
 	var ops []*ssa.Value
-	for _, b := range fn.Blocks {
+	for _, b := range f.liveBlocks(fn) {
 		for _, instr := range b.Instrs {
 			if mi, ok := instr.(*ssa.MakeInterface); ok {
 				f.addType(mi.X.Type())

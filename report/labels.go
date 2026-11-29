@@ -97,7 +97,7 @@ func CauseOfReason(reason string) UndeterminedCause {
 	case ReasonPackageVersionUnresolved, ReasonOwnReleaseVersionUnknown, ReasonAnalysisDidNotRun, ReasonBuildContextNotCompared:
 		return CauseMissingContext
 	case ReasonAdvisoryUnknownToAnalyzer, ReasonRefutationWithheld, ReasonAdvisorySymbolAbsent,
-		ReasonVulnerableSymbolUnresolved, ReasonAdvisorySymbolsUnvetted, ReasonAdvisoryRangeAbsent:
+		ReasonVulnerableSymbolUnresolved, ReasonAdvisorySymbolsUnvetted, ReasonAdvisoryRangeAbsent, ReasonReceiverBehindUnsetField:
 		return CauseEngineUndecided
 	case ReasonGoToolchainUnresolved, ReasonGoToolchainNotScanned:
 		return CauseToolchainConfig

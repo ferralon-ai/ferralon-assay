@@ -219,6 +219,19 @@ func findingInBuild(store artifact.Store, assessmentID string, adv report.Adviso
 				CallPath:         frames,
 				MitigatingGuards: guards,
 			}
+		} else if gate := receiverGated(store, assessmentID); gate != nil {
+			// Every path crosses an interface call into a type only code behind a branch on a field the
+			// build never writes makes interface values of. Whether that field can be set is not
+			// decided here, so the path stays as evidence without a verdict.
+			f.Verdict = report.VerdictUndetermined
+			f.UndeterminedReason = report.ReasonReceiverBehindUnsetField
+			f.Evidence = report.EvidenceSummary{
+				Detail:           receiverGatedDetail(*gate),
+				ReachablePath:    path,
+				EntryPoint:       entry,
+				CallPath:         frames,
+				MitigatingGuards: guards,
+			}
 		}
 	default:
 		// This arm is the only one that can rest on an absence, so it is the one that can
@@ -1015,6 +1028,35 @@ func reachPaths(store artifact.Store, assessmentID string) []plugin.ReachPath {
 		return nil
 	}
 	return reach.Paths
+}
+
+// receiverGated returns the gate of the first of the reachability paths when every one of them
+// carries one (plugin.ReachPath.Gate), and nil otherwise: a single path that crosses no such call is
+// a reachable candidate.
+func receiverGated(store artifact.Store, assessmentID string) *plugin.PathGate {
+	paths := reachPaths(store, assessmentID)
+	if len(paths) == 0 {
+		return nil
+	}
+	for _, p := range paths {
+		if p.Gate == nil {
+			return nil
+		}
+	}
+	return paths[0].Gate
+}
+
+// receiverGatedDetail names the interface call a gated path crosses, the type behind it and the
+// fields whose branches hold it back.
+func receiverGatedDetail(g plugin.PathGate) string {
+	where := ""
+	if len(g.Branches) > 0 {
+		where = " (" + strings.Join(g.Branches, ", ") + ")"
+	}
+	return fmt.Sprintf("a path reaches this advisory's vulnerable code, but only through an interface call from %s into %s, "+
+		"and the build makes %s into an interface value only behind a branch on %s%s, which no code in the build sets; "+
+		"the path runs only if that field is set, so no verdict was established for it",
+		g.Caller, g.Callee, g.Receiver, strings.Join(g.Fields, " or "), where)
 }
 
 // disqualResult reads the disqualification_discovery artifact (TypeDiscovery).

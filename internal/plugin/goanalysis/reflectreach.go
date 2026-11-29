@@ -47,6 +47,12 @@ func reflectReachOf(res *LoadResult, known []string) (reasons []string, reach ma
 	if err != nil {
 		return nil, nil, err
 	}
+	reasons, reach = reflectReachIn(sp, res, known)
+	return reasons, reach, nil
+}
+
+// reflectReachIn is reflectReachOf over sp, res's whole program as reflectReachOf builds it.
+func reflectReachIn(sp *ssaProgram, res *LoadResult, known []string) (reasons []string, reach map[string][]string) {
 	reasons, reach = sp.reflectReach()
 	// AllPackages builds no bodies for a package that does not type-check, or for one importing it, so
 	// what the fixpoint did not see there is unknown: the reach is too. A package in known, and so every
@@ -56,7 +62,7 @@ func reflectReachOf(res *LoadResult, known []string) (reasons []string, reach ma
 	if incompleteLoad(res.Packages, known) {
 		reach = nil
 	}
-	return reasons, reach, nil
+	return reasons, reach
 }
 
 // reflectReach finds the functions the program can run through calls the call graph cannot follow

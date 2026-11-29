@@ -146,6 +146,8 @@ func UndeterminedDetail(reason string) string {
 		return "the analysis ran and found no path to this advisory's vulnerable code, but code that search did not cover may reach it, so no verdict was established"
 	case ReasonAdvisoryRangeAbsent:
 		return "a path reaches this advisory's vulnerable code, but the advisory records no affected version range that can be checked against the installed version, so no verdict was established for it"
+	case ReasonReceiverBehindUnsetField:
+		return "a path reaches this advisory's vulnerable code, but only through an interface call into a type the build makes into an interface value only behind a branch on a struct field no code in the build sets, so no verdict was established for it"
 	case ReasonScanCutShort:
 		return "the scan stopped before this advisory was assessed, so no verdict was established"
 	case ReasonDependencyNotFetched:

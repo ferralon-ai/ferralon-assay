@@ -257,6 +257,7 @@ func renderSummary(r report.Report, fetch []resultsink.DependencyFetchNote) stri
 	if v := r.Provenance.AnalyzerVersion; v != "" && brand.Tier0RenderAnalyzer {
 		fmt.Fprintf(&b, "**Analyzer:** `%s`  \n", v)
 	}
+	b.WriteString(modeLine(r))
 	b.WriteString("\n")
 
 	b.WriteString(reportHeadline(r, c))
@@ -269,6 +270,7 @@ func renderSummary(r report.Report, fetch []resultsink.DependencyFetchNote) stri
 	b.WriteString(partialityBlock(r))
 	b.WriteString(dependencyFetchBlock(fetch))
 	b.WriteString(assumptionsBlock(r))
+	b.WriteString(entrypointsBlock(r))
 
 	b.WriteString(countsTable(c))
 	b.WriteString(undeterminedCauseTable(c))
@@ -304,6 +306,15 @@ func renderSummary(r report.Report, fetch []resultsink.DependencyFetchNote) stri
 	b.WriteString(limitsFooter(r))
 
 	return b.String()
+}
+
+// modeLine names the strictness the run adjudicated under and where it was stated, "" for a report
+// that records none. Both surfaces that render the header share it.
+func modeLine(r report.Report) string {
+	if r.Mode == nil {
+		return ""
+	}
+	return fmt.Sprintf("**Strictness:** `%s` (%s)  \n", r.Mode.Strictness, r.Mode.Source)
 }
 
 // partialHeadlineTail qualifies a headline whose counts a disclosed coverage limit
@@ -542,8 +553,8 @@ func assumptionLines(r report.Report) []string {
 
 // declaredAssumptionLines renders the declarations a not_exploitable verdict holds only under
 // (Evidence.Assumptions), one line per distinct declaration in first-seen order, naming every
-// advisory that rests on it. The declaration text carries paths the caller supplied, so it renders
-// inside a code span, as does each advisory ID.
+// advisory that rests on it. The declarations come from the caller or from the version axis, and
+// may carry paths the caller supplied, so each renders inside a code span, as does each advisory ID.
 func declaredAssumptionLines(r report.Report) []string {
 	var order []string
 	ids := map[string][]string{}

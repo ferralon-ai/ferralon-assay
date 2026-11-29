@@ -133,7 +133,35 @@ func statePluginScope(res plugin.ReachabilityResult) plugin.ReachabilityResult {
 	if res.ProgramView != nil {
 		view := *res.ProgramView
 		view.Refutation = state(view.Refutation)
+		view.Refutations = slices.Clone(view.Refutations)
+		for i, r := range view.Refutations {
+			view.Refutations[i] = state(r)
+		}
 		res.ProgramView = &view
+	}
+	return res
+}
+
+// assumePluginsSeparate attaches plugin.AssumptionPluginsNotAssessed to each refutation resting on
+// the build importing none of the advisory's vulnerable packages, when the program reaches
+// plugin.Open in a build that can load plugins (plugin_load).
+func assumePluginsSeparate(res plugin.ReachabilityResult) plugin.ReachabilityResult {
+	if !slices.Contains(res.Partiality.Reasons, plugin.PartialReasonPluginLoad) {
+		return res
+	}
+	assume := func(r plugin.Refutation) plugin.Refutation {
+		if r.Basis == plugin.RefutationAnalyzerPackageNotImported && !slices.Contains(r.Assumptions, plugin.AssumptionPluginsNotAssessed) {
+			r.Assumptions = append(slices.Clone(r.Assumptions), plugin.AssumptionPluginsNotAssessed)
+		}
+		return r
+	}
+	if res.Refutation != nil {
+		assumed := assume(*res.Refutation)
+		res.Refutation = &assumed
+	}
+	res.Refutations = slices.Clone(res.Refutations)
+	for i, r := range res.Refutations {
+		res.Refutations[i] = assume(r)
 	}
 	return res
 }

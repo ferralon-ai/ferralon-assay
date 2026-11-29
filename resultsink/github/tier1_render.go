@@ -41,6 +41,7 @@ func renderTier1Body(r report.Report) string {
 	if v := r.Provenance.AnalyzerVersion; v != "" && brand.Tier1RenderAnalyzer {
 		fmt.Fprintf(&b, "**Analyzer:** `%s`  \n", v)
 	}
+	b.WriteString(modeLine(r))
 	b.WriteString("\n")
 
 	b.WriteString(reportHeadline(r, c))
@@ -52,6 +53,7 @@ func renderTier1Body(r report.Report) string {
 	// Only the did-not-run arm; inherent limits go to the shared footer below.
 	b.WriteString(partialityCallout(r))
 	b.WriteString(assumptionsCallout(r))
+	b.WriteString(entrypointsCallout(r))
 
 	b.WriteString(countsTable(c))
 	b.WriteString(undeterminedCauseTable(c))

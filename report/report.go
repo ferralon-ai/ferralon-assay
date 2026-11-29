@@ -271,6 +271,15 @@ type SBOM struct {
 	// GoWorkspaceModules are the go.work's other main modules when GoBuildList was resolved under one;
 	// set with it.
 	GoWorkspaceModules []string `json:"go_workspace_modules,omitempty"`
+	// JSLaunchDigest is a sha256 over the launch surface the JS lane infers entry points from in
+	// the scanned tree: every first-party package.json value but names, prose and dependency
+	// lists, every launch file (container, CI, process-manager, shell and env files) and every
+	// interpreter-line file. That surface adds js entry points without changing any
+	// package, so a PR whose digest differs from its baseline's assesses its js rows again
+	// rather than inheriting them. Empty when the tree has no first-party package.json and no
+	// lockfile the JS lane reads, or for
+	// an SBOM written before the digest was recorded.
+	JSLaunchDigest string `json:"js_launch_digest,omitempty"`
 }
 
 // Relationship is one parent→child dependency edge in the SBOM (§4.1.2). Endpoints are
@@ -496,8 +505,10 @@ type EvidenceSummary struct {
 	// HTTP handler reaches the advisory symbol"). Neutral phrasing only — never
 	// asserts exploitability.
 	Detail string `json:"detail,omitempty"`
-	// Assumptions are the caller's declarations a not_exploitable verdict holds only under, each one
-	// checkable line (a library-entrypoints declaration that took a package out of the entry points).
+	// Assumptions are the assumptions a not_exploitable verdict holds only under, each one checkable
+	// line: a caller's declaration (a library-entrypoints declaration that took a package out of the
+	// entry points), or one the scanner itself made (an installed pseudo-version ordered against a
+	// bound by a version order that does not prove its revision's ancestry, naming both revisions).
 	// Empty means the verdict rests on the scan's evidence alone. Set only on a not_exploitable.
 	Assumptions []string `json:"assumptions,omitempty"`
 	// ReachablePath, for a reachable_candidate, names the entrypoint→symbol path that
@@ -1085,6 +1096,10 @@ const (
 	// ReasonPackageVersionUnresolved: the advisory reached the verdict without a package whose
 	// installed version was resolved, so nothing establishes which code the build carries.
 	ReasonPackageVersionUnresolved = "package_version_unresolved"
+	// ReasonOwnReleaseVersionUnknown: the advisory is on the scanned project itself, and the
+	// project's own release version was not established, so nothing places this checkout inside or
+	// outside the advisory's affected range.
+	ReasonOwnReleaseVersionUnknown = "own_release_version_unknown"
 	// ReasonAdvisorySymbolAbsent: the advisory names no vulnerable symbol and no analyzer refuted
 	// the package as a whole, so there was nothing to search for.
 	ReasonAdvisorySymbolAbsent = "advisory_symbol_absent"
@@ -1185,15 +1200,36 @@ type Report struct {
 	BuildGraph *BuildGraph `json:"build_graph,omitempty"`
 	// LibraryEntrypoints are the sets of the build's packages the scan treated as callable by code
 	// outside the build, one per ecosystem, and whether each was inferred or declared. A lane
-	// resolves one only to judge a refutation such a caller may contradict. Sorted by ecosystem.
+	// records one only when it judged a refutation such a caller may contradict, so a report whose
+	// assessments held none states none here; Entrypoints states the set regardless. Sorted by
+	// ecosystem.
 	LibraryEntrypoints []plugin.ResolvedLibraryEntrypoints `json:"library_entrypoints,omitempty"`
 	// Entrypoints are the entry points each lane analysed, one record per lane that reported a set,
-	// rendered from the same resolved set as LibraryEntrypoints. Sorted by lane.
+	// rendered from the same resolved set as LibraryEntrypoints where both state one. effective is
+	// the library packages Assay treats as callable from outside the build, which a refutation is
+	// judged against. The search itself roots every main's main and init and the exported API of
+	// every package ./... matches, "!"-denied packages included; a partial run searches only the
+	// roots its limit names. A Go record also lists what the lane inferred (inferred: its importable
+	// library packages and the build's main packages, listed for information: no selector narrows a
+	// main) and the declared "!" selectors that removed a library package (denied), on every Go
+	// report whose packages loaded, whether or not a refutation was judged. Sorted by lane.
 	Entrypoints []plugin.EntryRootRecord `json:"entrypoints,omitempty"`
 	// DependencyCode records whether a JS scan read its dependencies' code and, when a fetch
 	// failed and the scan fell back to reading none, the cause. Set on every JavaScript scan;
 	// nil for every other language.
 	DependencyCode *DependencyCode `json:"dependency_code,omitempty"`
+
+	// SubjectToolchain is the Go toolchain the run analysed the subject under, with where it came
+	// from. Absent for a run with no Go assessment and for a report written before the field existed.
+	SubjectToolchain *SubjectToolchain `json:"subject_toolchain,omitempty"`
+	// Mode records the strictness the run adjudicated under and which statement decided it. Every
+	// Report a run builds carries it; one stored before the field existed has none and reads as
+	// practical (ModeOf). Additive and omitted when absent (§11).
+	Mode *Mode `json:"mode,omitempty"`
+	// RunAssumptions is the run-level block of what the scan took as given about the build, derived
+	// from the Report's own fields (AssumptionsOf) when the run publishes. Additive and omitted
+	// when absent (§11).
+	RunAssumptions *RunAssumptions `json:"run_assumptions,omitempty"`
 }
 
 // SetAdvisories replaces the findings of a built Report, ordered as Build orders them.

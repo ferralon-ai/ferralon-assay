@@ -392,6 +392,11 @@ The job summary (and `floor-summary.md` in the artifact) starts with **PASS** or
 - **By repo**: one row per target. The columns are the Assay commit the scanner was built from, the
   corpus policy, verdict counts, the qualified alias sets, the three most common `undetermined_reason` codes, whether the
   scan was truncated, how long the scan took, and the result.
+- **Reachable rows by grade**: one row per target: how many `reachable_candidate` rows the report has,
+  and how many of them are graded `attacker_tainted`, `control_flow_only` or carry no grade (`Other`).
+  A zero under `attacker_tainted` means the grade fired on no row of that repository. It is a count only:
+  it never changes a verdict, a floor bound or the run's result. `floor-summary.json` carries it per
+  repo as `reachable_grades` (`null` when the repo has no readable report).
 - **Failures**: each failure kind with its details and the offending finding ids (advisory id and
   package).
 - **Showcase lane**: per scan (pinned and floating): corpus release, Go version, duration, peak memory,

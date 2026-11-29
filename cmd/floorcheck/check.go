@@ -88,6 +88,10 @@ type RepoResult struct {
 	// Verdicts counts the report's findings per verdict; every verdict is present, zero included.
 	// Nil when there is no readable report.
 	Verdicts map[report.Verdict]int `json:"verdicts"`
+	// Grades is the reachability-grade distribution over the report's reachable rows
+	// (reachable_candidate findings), so a grade that fires on no row is a visible zero. Nil when
+	// there is no readable report. It is reported only: it never moves a verdict or the result.
+	Grades *GradeCounts `json:"reachable_grades"`
 	// TopUndetermined is the most frequent undetermined_reason codes, at most topReasons of them.
 	TopUndetermined []ReasonCount `json:"top_undetermined_reasons"`
 	ScanTruncated   bool          `json:"scan_truncated"`
@@ -245,6 +249,7 @@ func assessReport(res *RepoResult, r report.Report) {
 	for _, v := range verdictOrder {
 		res.Verdicts[v] = 0
 	}
+	res.Grades = gradeCounts(r.Advisories)
 	reasons := map[string]int{}
 	var ungroundedNE, ungroundedDisq []string
 	for _, f := range r.Advisories {

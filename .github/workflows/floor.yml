@@ -198,8 +198,43 @@ jobs:
     needs: [plan, fixture]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 15
+    permissions:
+      actions: read # list this run's artifacts
+      contents: read
     steps:
+      # The artifact listing lags an upload by a few seconds, so the last fixture to finish can be missing
+      # from a listing taken right after its job ends. Wait until every planned fixture's floor-obs
+      # artifact is listed before downloading; after the bounded wait, fail naming the missing ones rather
+      # than summarize a short set.
+      - name: Wait for every fixture's observation
+        id: wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATRIX: ${{ needs.plan.outputs.matrix }}
+          WAIT_SECONDS: "300"
+        run: |
+          set -euo pipefail
+          jq -r '.include[].name | "floor-obs-" + .' <<< "$MATRIX" | sort -u > expected-artifacts.txt
+          planned=$(wc -l < expected-artifacts.txt | tr -d ' ')
+          deadline=$(( SECONDS + WAIT_SECONDS ))
+          while :; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+              --jq '.artifacts[] | select(.expired | not) | .name' | sort -u > listed-artifacts.txt
+            missing="$(comm -23 expected-artifacts.txt listed-artifacts.txt)"
+            found=$(( planned - $(grep -c . <<< "$missing" || true) ))
+            [ -z "$missing" ] && break
+            if (( SECONDS >= deadline )); then
+              echo "::error title=Floor run::After ${WAIT_SECONDS}s only $found of $planned floor-obs artifacts are listed for this run; missing: $(tr '\n' ' ' <<< "$missing")"
+              exit 1
+            fi
+            echo "$found of $planned floor-obs artifacts listed; waiting for: $(tr '\n' ' ' <<< "$missing")"
+            sleep 10
+          done
+          echo "$found of $planned floor-obs artifacts listed."
+          echo "found=$found" >> "$GITHUB_OUTPUT"
+          echo "planned=$planned" >> "$GITHUB_OUTPUT"
+
       - uses: actions/download-artifact@v7
         with:
           pattern: floor-obs-*
@@ -211,6 +246,8 @@ jobs:
       - name: Summarize
         env:
           MATRIX: ${{ needs.plan.outputs.matrix }}
+          OBS_FOUND: ${{ steps.wait.outputs.found }}
+          OBS_PLANNED: ${{ steps.wait.outputs.planned }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -246,6 +283,8 @@ jobs:
             + (if $u != "0" then " · " + $u + " without an observation" else "" end)' all.json)"
           {
             echo "## $headline"
+            echo
+            echo "floor-obs artifacts: $OBS_FOUND of $OBS_PLANNED fixtures"
             echo
             echo "| Fixture | Outcome | Regressed | Met | Improved | Incomplete | Unexpected | Drift |"
             echo "|---|---|---|---|---|---|---|---|"

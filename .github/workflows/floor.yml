@@ -236,7 +236,7 @@ jobs:
           {
             echo "found=$found"
             echo "planned=$planned"
-            echo "missing=$(paste -sd ' ' <<< "$missing")"
+            echo "missing=$(paste -sd ' ' - <<< "$missing")"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v7

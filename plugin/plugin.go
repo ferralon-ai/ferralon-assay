@@ -739,6 +739,26 @@ type ReachPath struct {
 	Sink    Symbol   `json:"sink"`              // vuln symbol (the resolved sink)
 	Ingress Symbol   `json:"ingress,omitempty"` // entrypoint symbol; zero value if unknown (partial)
 	Trace   []Symbol `json:"trace"`             // ordered symbols ingress→sink
+	// Gate, when set, says the path crosses an interface call into a method of a type the build
+	// makes into an interface value only behind a branch on a struct field no code in the build
+	// writes. The path still stands as evidence, but it runs only if that field is set, so a
+	// result whose every path carries a Gate reads undetermined, never a reachable candidate.
+	Gate *PathGate `json:"gate,omitempty"`
+}
+
+// PathGate is the interface call a ReachPath crosses that a never-written field holds back.
+type PathGate struct {
+	// Caller is the function making the interface call and Callee the method of Receiver the path
+	// enters, as Go names them: "example.com/m.F", "(*example.com/m.T).M".
+	Caller string `json:"caller"`
+	Callee string `json:"callee"`
+	// Receiver is the concrete type, package-qualified, whose interface values only the gated
+	// code makes.
+	Receiver string `json:"receiver"`
+	// Fields are the bool fields those branches test, as "pkg.Struct.Field"; Branches are where
+	// the branches read them, as "pkg file.go:line".
+	Fields   []string `json:"fields"`
+	Branches []string `json:"branches,omitempty"`
 }
 
 // ReachabilityResult is Reachability's response: the candidate (ingress, sink, path)

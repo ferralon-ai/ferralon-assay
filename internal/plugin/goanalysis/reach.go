@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/ssa/ssautil"
 	"golang.org/x/vuln/scan"
 
 	"github.com/ferralon-ai/ferralon-assay/internal/brand"
@@ -246,6 +247,7 @@ func reconciledResult(ctx context.Context, scanned vulnScan, buildDir string, en
 	if err != nil {
 		return res, err
 	}
+	res = withReceiverGates(res, scanned.findings, g.ReceiverGates)
 	return assumePluginsSeparate(statePluginScope(res)), nil
 }
 
@@ -1434,6 +1436,9 @@ func packagesResolveOffline(ctx context.Context, buildDir string, env []string) 
 type reconcileGraph struct {
 	CallGraph    plugin.CallGraphResult `json:"call_graph"`
 	ReflectReach map[string][]string    `json:"reflect_reach"`
+	// ReceiverGates are the build's interface call edges into a receiver only code behind a branch
+	// on a never-written field makes interface values of (receiverGatesOf).
+	ReceiverGates []receiverGate `json:"receiver_gates,omitempty"`
 }
 
 // reconcileSummary is the part of a reconcileGraph a result with no path reads: reconcile reads
@@ -1501,16 +1506,18 @@ func computeReconcileGraph(load func() (*LoadResult, error), known []string) ([]
 	if err != nil {
 		return nil, err
 	}
-	reasons, reach, err := reflectReachOf(loaded, known)
+	// The whole program, dependencies' bodies included, is built once for both of its readers.
+	sp, err := buildSSAWith(loaded, ssautil.AllPackages)
 	if err != nil {
 		return nil, err
 	}
+	reasons, reach := reflectReachIn(sp, loaded, known)
 	for _, r := range reasons {
 		if declaredRunWide(r) {
 			cg.Partiality = withReason(cg.Partiality, r)
 		}
 	}
-	return json.Marshal(reconcileGraph{CallGraph: cg, ReflectReach: reach})
+	return json.Marshal(reconcileGraph{CallGraph: cg, ReflectReach: reach, ReceiverGates: receiverGatesOf(sp, loaded, known)})
 }
 
 func decodeReconcileGraph(b []byte) (reconcileGraph, error) {

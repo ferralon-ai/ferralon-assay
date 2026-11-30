@@ -61,7 +61,7 @@ A first-party, source-lexical call graph with module-init roots and boundary nod
 | Boundary nodes `pypi:<dist>#<dotted>` for calls through import bindings | Partial | [PYTHON-IMPORT-MAP-GAP](#python-import-map-gap), [PYTHON-RELATIVE-STAR-IMPORT](#python-relative-star-import) |
 | Dependency-source call graph | N/A |  |
 | Symbol resolution (first-party by name/dotted/module-leaf, arity-tolerant) | Partial | [PYTHON-SYMBOL-IDENTITY-NAME-ARITY](#python-symbol-identity-name-arity) |
-| Dependency advisory symbols onto boundary nodes (exact dotted equality) | Partial | [PYTHON-REEXPORT-PATH](#python-reexport-path) |
+| Dependency advisory symbols onto boundary nodes (exact dotted equality) | Partial | [PYTHON-REEXPORT-PATH](#python-reexport-path), [PYTHON-LIBRARY-INTERNAL-SINK](#python-library-internal-sink) |
 | Dynamic import detection (`importlib`, `__import__`, entry_points, walk_packages) | Complete |  |
 | Declaration parser (def/class/nested/methods, arity; comments and strings blanked first) | Complete |  |
 | Standard-library imports recognised per declared interpreter range (2.7, 3.0-3.14 tables), so stdlib is never an undeclared import | Complete |  |
@@ -203,6 +203,12 @@ The lane hands the paid tier a call-graph path and the sink's package coordinate
 **Trigger.** Advisory symbol named at a re-export path (`jwt.encode`) vs the defining path (`jwt.api_jwt.encode`).
 
 **Effect.** Advisory sink does not resolve onto the boundary node; no candidate.
+
+### PYTHON-LIBRARY-INTERNAL-SINK
+
+**Trigger.** Advisory symbol is internal to the dependency (a private helper, or a method the app reaches through an instance) rather than a name first-party code imports, e.g. Django's password hashers reached through `check_password`.
+
+**Effect.** No boundary node to resolve onto; the row is `undetermined` (`analysis_did_not_run`), never a candidate and never a clear.
 
 ### PYTHON-TAINT-PATH-ONLY
 

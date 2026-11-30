@@ -728,3 +728,81 @@ func TestVeto_BackstopInvokedFailsClosed(t *testing.T) {
 		t.Fatalf("Unrecognised() = %q, Inactive() = %v; want a withhold at examples/provision.yml:2", got, v.Inactive())
 	}
 }
+
+// A Python script's own directory binds its pip install -r file only while nothing the script
+// says moves where pip runs: a cwd argument, a chdir, a cd earlier in the same shell text or an
+// option that runs the installer elsewhere withholds as before. Only a script that runs a
+// python interpreter binds, and only the first -r is bound: what else the command installs is
+// still the lane's to allow.
+func TestVeto_PythonScriptDirectoryMoves(t *testing.T) {
+	const reqs = "x==1\n"
+	sys := func(cmd string) string { return "import os\nos.system(\"" + cmd + "\")\n" }
+	call := func(argv, kw string) string {
+		return "import subprocess\nsubprocess.call([" + argv + "]" + kw + ")\n"
+	}
+	const list = `"inst", "install", "-r", "reqs.txt"`
+	tests := []struct {
+		name  string
+		files map[string]string
+		want  bool // withheld
+	}{
+		{"cwd argument", map[string]string{"tasks.py": call(list, `, cwd="/opt/other"`), "reqs.txt": reqs}, true},
+		{"os.chdir before the call", map[string]string{"tasks.py": "import os, subprocess\nos.chdir(\"/opt/other\")\nsubprocess.call([" + list + "])\n", "reqs.txt": reqs}, true},
+		{"cd earlier in the shell text", map[string]string{"tasks.py": sys("cd vendor && inst install -r reqs.txt"), "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"cd in an earlier command of the shell text", map[string]string{"tasks.py": sys("cd vendor; inst install -r reqs.txt"), "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"cd through a task context", map[string]string{"tasks.py": "def deps(c):\n    with c.cd(\"vendor\"):\n        c.run(\"inst install -r reqs.txt\")\n", "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"env runs it from another directory", map[string]string{"tasks.py": call(`"env", "-C", "vendor", `+list, ""), "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"installer option runs it from another directory", map[string]string{"tasks.py": call(list+`, "--directory", "vendor"`, ""), "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"cd in a shell of its own still binds", map[string]string{"tasks.py": "import os\nos.system(\"cd vendor\")\nos.system(\"inst install -r reqs.txt\")\n", "reqs.txt": reqs}, false},
+		{"reading the working directory still binds", map[string]string{"tasks.py": "import os, subprocess\nprint(os.getcwd())\nsubprocess.call([" + list + "])\n", "reqs.txt": reqs}, false},
+		{"install first in the shell text still binds", map[string]string{"tasks.py": sys("inst install -r reqs.txt && cd vendor"), "reqs.txt": reqs}, false},
+		{"second -r the lane does not read", map[string]string{"tasks.py": call(list+`, "-r", "other.txt"`, ""), "reqs.txt": reqs, "other.txt": reqs}, true},
+		{"second -r through a variable", map[string]string{"tasks.py": sys("inst install -r reqs.txt -r $X"), "reqs.txt": reqs}, true},
+		{"a package beside the -r file", map[string]string{"tasks.py": call(list+`, "evilpkg"`, ""), "reqs.txt": reqs}, true},
+		{"root script that is not Python", map[string]string{"setup.js": "require('child_process').execSync('inst install -r reqs.txt')\n", "reqs.txt": reqs}, true},
+		{"shebang path naming python runs another interpreter", map[string]string{"deps": "#!/opt/python-tools/bin/node\nrequire('child_process').execSync('inst install -r reqs.txt')\n", "reqs.txt": reqs}, true},
+		{"versioned python shebang", map[string]string{"deps": "#!/usr/bin/python3.12\n" + call(list, ""), "reqs.txt": reqs}, false},
+		{"python shebang through env with options", map[string]string{"deps": "#!/usr/bin/env -S python3 -u\n" + call(list, ""), "reqs.txt": reqs}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := writeTree(t, tt.files)
+			if got, at := backstopped(root); got != tt.want {
+				t.Errorf("withheld = %v (at %q), want %v", got, at, tt.want)
+			}
+		})
+	}
+}
+
+// requirementInstall takes only an installer run here with a relative literal -r file.
+func TestRequirementInstall(t *testing.T) {
+	tests := []struct {
+		cmd  string
+		want bool
+	}{
+		{"pip install -r reqs.txt", true},
+		{"python3 -m pip install --requirement dev/reqs.txt", true},
+		{"uv pip install -r reqs.txt", true},
+		{"pip install -r reqs.txt -r /tmp/r.txt", true}, // the first -r only: the lane allows the rest
+		{"pip install x", false},
+		{"install -r reqs.txt", false},
+		{"pip install -r /tmp/reqs.txt", false},
+		{"pip install -r $REQS", false},
+		{"pip install -r ~/reqs.txt", false},
+		{"pip install -r", false},
+		{"env -C vendor pip install -r reqs.txt", false},
+		{"sudo -H pip install -r reqs.txt", false},
+		{"uv --directory vendor pip install -r reqs.txt", false},
+		{"uv pip install --directory=vendor -r reqs.txt", false},
+		{"pip install -C k=v -r reqs.txt", false},
+		{"cd vendor && pip install -r reqs.txt", false},
+	}
+	for _, tt := range tests {
+		if got := requirementInstall(strings.Fields(tt.cmd)); got != tt.want {
+			t.Errorf("requirementInstall(%q) = %v, want %v", tt.cmd, got, tt.want)
+		}
+	}
+	if requirementInstall([]string{"sh", "-c", "cd vendor && pip install -r x", "install", "-r", "reqs.txt"}) {
+		t.Error("requirementInstall took an argv word holding shell text")
+	}
+}

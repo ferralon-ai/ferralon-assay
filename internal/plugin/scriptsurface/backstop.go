@@ -191,20 +191,33 @@ func (v *Veto) localActions() bool {
 	return used
 }
 
+// shebangProgram returns the base name of the program a #! line runs, the one after env and its
+// options when that is env, and whether head starts with #!. The name is "" when the line
+// names none.
+func shebangProgram(head []byte) (string, bool) {
+	rest, ok := bytes.CutPrefix(head, []byte("#!"))
+	if !ok {
+		return "", false
+	}
+	first, _, _ := bytes.Cut(rest, []byte("\n"))
+	f := strings.Fields(string(first))
+	if len(f) > 0 && filepath.Base(f[0]) == "env" {
+		f = f[1:]
+		for len(f) > 0 && strings.HasPrefix(f[0], "-") {
+			f = f[1:]
+		}
+	}
+	if len(f) == 0 {
+		return "", true
+	}
+	return filepath.Base(f[0]), true
+}
+
 // sourceKind reports whether the file at path is source code, and whether its comments start
 // with #.
 func sourceKind(path string, head []byte) (source, hash bool) {
-	if rest, ok := bytes.CutPrefix(head, []byte("#!")); ok {
-		first, _, _ := bytes.Cut(rest, []byte("\n"))
-		f := strings.Fields(string(first))
-		if len(f) > 0 && filepath.Base(f[0]) == "env" {
-			f = f[1:]
-			for len(f) > 0 && strings.HasPrefix(f[0], "-") {
-				f = f[1:]
-			}
-		}
-		if len(f) > 0 && sourceShebangs.MatchString(filepath.Base(f[0])) {
-			b := filepath.Base(f[0])
+	if b, ok := shebangProgram(head); ok {
+		if sourceShebangs.MatchString(b) {
 			return true, strings.HasPrefix(b, "python") || strings.HasPrefix(b, "pypy") || b == "ruby" || b == "perl"
 		}
 		return false, true
@@ -716,7 +729,7 @@ func (v *Veto) backstop(path string, head []byte) (string, bool) {
 	var why string
 	switch {
 	case source:
-		if pythonScript(path, head) {
+		if pythonScript(path, head) && !movesCwd(src) {
 			v.scriptDirs = v.scriptCwds(path)
 		}
 		line, why = v.backstopLiterals(src, hash, !hash)
@@ -1302,7 +1315,7 @@ func (v *Veto) segments(segs []segment) string { return v.segmentsAt(segs, false
 func (v *Veto) segmentsAt(segs []segment, recipe bool) string {
 	for k, seg := range segs {
 		piped := feedsInput(segs, k) || runsInput(seg) && slices.ContainsFunc(seg.words, func(w string) bool { return strings.HasPrefix(w, "<(") }) || outputSubst(seg)
-		if why := v.installAt(seg, recipe, piped); why != "" {
+		if why := v.installAt(seg, recipe, piped, k == 0); why != "" {
 			return why
 		}
 	}
@@ -1422,8 +1435,9 @@ func listCommands(segs []segment) []segment {
 // lane token, as program, argument, path or the text a shell, eval or interpreter runs, or
 // that runs an install verb after an expansion, goes to v.command from a directory it does not
 // know, as the same line in install.sh would, unless it only reports (readOnly). recipe strips
-// a make recipe prefix (@, - or +) from the program.
-func (v *Veto) installAt(seg segment, recipe, piped bool) string {
+// a make recipe prefix (@, - or +) from the program. lead marks the first command of its list,
+// the only one a Python script's own directory binds: one after it may run where a cd went.
+func (v *Veto) installAt(seg segment, recipe, piped, lead bool) string {
 	words := seg.words
 	if len(words) > 0 && recipe {
 		if w := strings.TrimLeft(words[0], "@-+"); w != words[0] && w != "" {
@@ -1439,22 +1453,31 @@ func (v *Veto) installAt(seg segment, recipe, piped bool) string {
 		return ""
 	}
 	cur := &hostCursor{v: v, unknown: true}
-	if len(v.scriptDirs) > 0 && requirementInstall(words) {
+	if lead && len(v.scriptDirs) > 0 && requirementInstall(words) {
 		cur = &hostCursor{v: v, dirs: slices.Clone(v.scriptDirs)}
 	}
 	return v.command(seg, cur, 0)
 }
 
 // pythonScript reports whether the source file at path is Python: a .py file or one whose #!
-// line names a python interpreter.
+// line runs a python interpreter (python, python3, python3.12), directly or through env.
 func pythonScript(path string, head []byte) bool {
 	if strings.EqualFold(filepath.Ext(path), ".py") {
 		return true
 	}
-	rest, ok := bytes.CutPrefix(head, []byte("#!"))
-	first, _, _ := bytes.Cut(rest, []byte("\n"))
-	return ok && bytes.Contains(first, []byte("python"))
+	prog, _ := shebangProgram(head)
+	return pythonRE.MatchString(prog)
 }
+
+// cwdRE matches what in a Python script may set the working directory a command runs in: a
+// chdir (os.chdir, os.fchdir, contextlib.chdir), a cwd argument or key (subprocess.run(...,
+// cwd=d), {"cwd": d}), a cwd or cd call given a directory (local.cwd(d), c.cd(d)), and pushd.
+var cwdRE = regexp.MustCompile(`(?i)chdir|\bcwd\b["']?\s*(?:=[^=]|:)|\b(?:cwd|cd)\s*\(\s*[^)\s]|\bpushd\b`)
+
+// movesCwd reports whether the Python script src may move the working directory a command it
+// runs reads a relative file from (cwdRE). Its own directory then is not where pip reads a
+// requirements file, wherever in the script the move is.
+func movesCwd(src string) bool { return cwdRE.MatchString(src) }
 
 // scriptCwds returns the directories a pip install -r in the Python script at path is read
 // from: the script's own directory and, when that is a subdirectory, the build root, where a
@@ -1473,12 +1496,20 @@ func (v *Veto) scriptCwds(path string) []string {
 }
 
 // requirementInstall reports whether words are an install with -r (or --requirement) naming a
-// relative literal file: the one form a script's own directory binds. What may run is still
+// relative literal file: the one form a script's own directory binds. Before install come only
+// the program and a -m module (pip, python -m pip, uv pip); no word holds shell text or an
+// operator, and none is an option that runs it elsewhere (env -C, uv --directory). Only the
+// first -r is read here: what may run, every other argument included, is still
 // Spec.Allowed's to decide.
 func requirementInstall(words []string) bool {
 	at := slices.Index(words, "install")
-	if at < 0 {
+	if at <= 0 {
 		return false
+	}
+	for i, w := range words {
+		if strings.ContainsAny(w, " \t\n;&|()") || w == "-C" || dirOption(w) || i < at && strings.HasPrefix(w, "-") && w != "-m" {
+			return false
+		}
 	}
 	for i := at + 1; i+1 < len(words); i++ {
 		if words[i] != "-r" && words[i] != "--requirement" {
@@ -1824,3 +1855,13 @@ func (v *Veto) apiToken(name string) string {
 }
 
 func singleWord(s string) bool { return s != "" && !strings.ContainsAny(s, " \t\n") }
+
+// dirOption reports whether w is an option that runs a command from another directory.
+func dirOption(w string) bool {
+	for _, o := range []string{"--chdir", "--cwd", "--directory", "--working-dir"} {
+		if w == o || strings.HasPrefix(w, o+"=") {
+			return true
+		}
+	}
+	return false
+}

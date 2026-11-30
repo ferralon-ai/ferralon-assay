@@ -1322,6 +1322,8 @@ type inventoryFacts struct {
 	ResolvedVersion  string   `json:"resolved_version"`
 	ResolvedVersions []string `json:"resolved_versions"`
 	PartialityFlags  []string `json:"partiality_flags"`
+	// PartialityCause is the version resolver's cause for PartialityFlags (plugin.Partiality.Cause).
+	PartialityCause string `json:"partiality_cause"`
 	// Annotations are the assumptions the resolved versions rest on (pipeline's inventory payload).
 	Annotations []plugin.Annotation `json:"annotations"`
 }
@@ -1854,6 +1856,12 @@ func partialityNotes(store artifact.Store, assessmentID string) []report.Partial
 		reasons = inv.PartialityFlags
 	}
 	cause := reachabilityFailureCause(store, assessmentID)
+	if haveInv && slices.Contains(inv.PartialityFlags, plugin.PartialReasonToolFailure) && inv.PartialityCause != "" && inv.PartialityCause != cause {
+		if cause != "" {
+			cause += "; "
+		}
+		cause += inv.PartialityCause
+	}
 	for _, reason := range reasons {
 		note := report.PartialityNote{Reason: reason, Ecosystem: ecosystem}
 		if reason == plugin.PartialReasonToolFailure {

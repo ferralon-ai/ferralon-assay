@@ -151,3 +151,53 @@ func TestAnnotations_ReachabilityAssumption(t *testing.T) {
 		}
 	}
 }
+
+// The version resolver's cause details the tool_failure note its inventory flags, after the
+// reachability result's own cause when both name one, and only when the inventory flags a
+// tool_failure.
+func TestPartialityNotes_InventoryFailureCause(t *testing.T) {
+	const (
+		inv   = "install commands at airflow/www/package.json may install a package no lockfile read here names"
+		reach = "the import of x in a.js is unattributed"
+	)
+	cases := []struct {
+		name     string
+		flags    []string
+		invCause string
+		reach    string
+		want     string
+	}{
+		{"inventory cause", []string{plugin.PartialReasonToolFailure}, inv, "", inv},
+		{"both causes", []string{plugin.PartialReasonToolFailure}, inv, reach, reach + "; " + inv},
+		{"same cause once", []string{plugin.PartialReasonToolFailure}, reach, reach, reach},
+		{"no inventory tool_failure", []string{plugin.PartialReasonNoManifest}, inv, "", ""},
+		{"no cause", []string{plugin.PartialReasonToolFailure}, "", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			store := artifact.NewMemStore()
+			seedInventory(t, store, "a1", map[string]any{
+				"language": "javascript", "partiality_flags": c.flags, "partiality_cause": c.invCause,
+			})
+			if c.reach != "" {
+				p := plugin.Partial(plugin.PartialReasonToolFailure)
+				p.Cause = c.reach
+				putJSON(t, store, "a1", artifact.TypeReachability, map[string]any{
+					"reachability": plugin.ReachabilityResult{Partiality: p},
+					"call_graph":   plugin.CallGraphResult{Partiality: plugin.Complete()},
+				})
+			}
+			seedFootprint(t, store, "a1", []string{plugin.PartialReasonToolFailure})
+			seedDisqual(t, store, "a1", false)
+			var details []string
+			for _, n := range partialityNotes(store, "a1") {
+				if n.Reason == plugin.PartialReasonToolFailure {
+					details = append(details, n.Detail)
+				}
+			}
+			if want := []string{c.want}; !reflect.DeepEqual(details, want) {
+				t.Errorf("tool_failure details = %q, want %q", details, want)
+			}
+		})
+	}
+}

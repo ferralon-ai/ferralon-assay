@@ -97,10 +97,13 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 		parsed[l] = info
 		all = append(all, info.deps...)
 	}
-	unread, scriptWithheld, unrecognised, inactive, lockAssumed, buildAssumed := installSurfaces(ctx, req.BuildDir, func() map[string]lockInfo { return parsed })
+	f := installSurfaces(ctx, req.BuildDir, func() map[string]lockInfo { return parsed })
+	unread, scriptWithheld, unrecognised, inactive, lockAssumed, buildAssumed := f.Unread, f.ScriptWithheld, f.Unrecognised, f.Inactive, f.LockAssumed, f.BuildAssumed
+	cause := surfaceCause(f.UnreadAt, f.WithheldOn, scriptWithheld)
 	if req.Strict && (lockAssumed || buildAssumed || len(inactive) > 0) {
 		// An install the answer takes to honour the lockfile, or to be inactive, withholds in strict
 		// mode as an install the lane cannot read does.
+		cause = joinCause(cause, strictCause(lockAssumed || buildAssumed, inactive))
 		unread, scriptWithheld = true, true
 		inactive, lockAssumed, buildAssumed = nil, false, false
 	}
@@ -118,6 +121,9 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 		part = plugin.Partial(plugin.PartialReasonToolFailure, plugin.PartialReasonUnrecognisedInstallSurface+":"+unrecognised)
 	case parseFailed:
 		part = plugin.Partial(plugin.PartialReasonToolFailure)
+	}
+	if !part.Complete && slices.Contains(part.Reasons, plugin.PartialReasonToolFailure) {
+		part.Cause = cause
 	}
 
 	res := plugin.DependencyVersionResult{

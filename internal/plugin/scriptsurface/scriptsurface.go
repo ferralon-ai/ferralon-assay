@@ -492,6 +492,18 @@ func (v *Veto) WithheldAt() string {
 	return slices.Sorted(maps.Keys(v.vetoed))[0]
 }
 
+// WithheldOn returns every surface the rule withheld on, as slash-separated paths relative to
+// the build root, sorted. It is empty when Withheld holds only for another of its reasons. Call
+// it after the walk.
+func (v *Veto) WithheldOn() []string {
+	out := make([]string, 0, len(v.vetoed))
+	for p := range v.vetoed {
+		out = append(out, v.relPath(p))
+	}
+	slices.Sort(out)
+	return out
+}
+
 // samplesLive reports whether, once something in the build may reach a sample hook, the
 // sample hooks read as surfaces withhold: one of them withholds on its own, or a command in
 // one names a file a command anywhere binds to.

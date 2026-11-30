@@ -219,6 +219,19 @@ func findingInBuild(store artifact.Store, assessmentID string, adv report.Adviso
 				CallPath:         frames,
 				MitigatingGuards: guards,
 			}
+		} else if gate := receiverGated(store, assessmentID); gate != nil {
+			// Every path crosses an interface call into a type only code behind a branch on a field the
+			// build never writes makes interface values of. Whether that field can be set is not
+			// decided here, so the path stays as evidence without a verdict.
+			f.Verdict = report.VerdictUndetermined
+			f.UndeterminedReason = report.ReasonReceiverBehindUnsetField
+			f.Evidence = report.EvidenceSummary{
+				Detail:           receiverGatedDetail(*gate),
+				ReachablePath:    path,
+				EntryPoint:       entry,
+				CallPath:         frames,
+				MitigatingGuards: guards,
+			}
 		}
 	default:
 		// This arm is the only one that can rest on an absence, so it is the one that can
@@ -1017,6 +1030,35 @@ func reachPaths(store artifact.Store, assessmentID string) []plugin.ReachPath {
 	return reach.Paths
 }
 
+// receiverGated returns the gate of the first of the reachability paths when every one of them
+// carries one (plugin.ReachPath.Gate), and nil otherwise: a single path that crosses no such call is
+// a reachable candidate.
+func receiverGated(store artifact.Store, assessmentID string) *plugin.PathGate {
+	paths := reachPaths(store, assessmentID)
+	if len(paths) == 0 {
+		return nil
+	}
+	for _, p := range paths {
+		if p.Gate == nil {
+			return nil
+		}
+	}
+	return paths[0].Gate
+}
+
+// receiverGatedDetail names the interface call a gated path crosses, the type behind it and the
+// fields whose branches hold it back.
+func receiverGatedDetail(g plugin.PathGate) string {
+	where := ""
+	if len(g.Branches) > 0 {
+		where = " (" + strings.Join(g.Branches, ", ") + ")"
+	}
+	return fmt.Sprintf("a path reaches this advisory's vulnerable code, but only through an interface call from %s into %s, "+
+		"and the build makes %s into an interface value only behind a branch on %s%s, which no code in the build sets; "+
+		"the path runs only if that field is set, so no verdict was established for it",
+		g.Caller, g.Callee, g.Receiver, strings.Join(g.Fields, " or "), where)
+}
+
 // disqualResult reads the disqualification_discovery artifact (TypeDiscovery).
 func disqualResult(store artifact.Store, assessmentID string) (disqualified bool, reason string) {
 	res := disqualRecord(store, assessmentID)
@@ -1322,6 +1364,8 @@ type inventoryFacts struct {
 	ResolvedVersion  string   `json:"resolved_version"`
 	ResolvedVersions []string `json:"resolved_versions"`
 	PartialityFlags  []string `json:"partiality_flags"`
+	// PartialityCause is the version resolver's cause for PartialityFlags (plugin.Partiality.Cause).
+	PartialityCause string `json:"partiality_cause"`
 	// Annotations are the assumptions the resolved versions rest on (pipeline's inventory payload).
 	Annotations []plugin.Annotation `json:"annotations"`
 }
@@ -1854,6 +1898,12 @@ func partialityNotes(store artifact.Store, assessmentID string) []report.Partial
 		reasons = inv.PartialityFlags
 	}
 	cause := reachabilityFailureCause(store, assessmentID)
+	if haveInv && slices.Contains(inv.PartialityFlags, plugin.PartialReasonToolFailure) && inv.PartialityCause != "" && inv.PartialityCause != cause {
+		if cause != "" {
+			cause += "; "
+		}
+		cause += inv.PartialityCause
+	}
 	for _, reason := range reasons {
 		note := report.PartialityNote{Reason: reason, Ecosystem: ecosystem}
 		if reason == plugin.PartialReasonToolFailure {

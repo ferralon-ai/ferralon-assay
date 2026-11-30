@@ -1097,6 +1097,8 @@ type depVersions struct {
 	// Replaced is where a replace directive sends a Go module the build requires but compiles from
 	// code no release of it describes: another module (a fork) or a local directory. nil otherwise.
 	Replaced *ModuleReplacement
+	// Cause is what the resolver names as the cause of a partial answer (plugin.Partiality.Cause).
+	Cause string
 }
 
 // ModuleReplacement is a replace directive's target for a Go module the build compiles from code no
@@ -1121,6 +1123,9 @@ func singleVersion(v string) depVersions {
 // unresolved, as it is when the copies disagree.
 func depVersionsOf(vr plugin.DependencyVersionResult) depVersions {
 	dep := depVersions{Found: vr.Found, Annotations: vr.Annotations}
+	if !vr.Partiality.Complete {
+		dep.Cause = vr.Partiality.Cause
+	}
 	if vr.Found && vr.Match.Resolved {
 		dep.Version = vr.Match.Version
 		dep.Versions = []string{dep.Version}
@@ -1471,6 +1476,8 @@ func (s codebaseInventory) Run(ctx context.Context, c *assessment.Assessment, st
 		GoVersion       string   `json:"go_version,omitempty"`
 		BuildCommand    string   `json:"build_command,omitempty"`
 		PartialityFlags []string `json:"partiality_flags,omitempty"`
+		// PartialityCause is the resolver's cause for PartialityFlags, when it names one.
+		PartialityCause string `json:"partiality_cause,omitempty"`
 		// Annotations are the assumptions the resolved versions rest on. Unlike PartialityFlags
 		// they leave the resolution complete; trigger discloses them on every verdict they qualify.
 		Annotations []plugin.Annotation `json:"annotations,omitempty"`
@@ -1513,6 +1520,7 @@ func (s codebaseInventory) Run(ctx context.Context, c *assessment.Assessment, st
 		GoVersion:          goVersion,
 		BuildCommand:       buildCommand,
 		PartialityFlags:    partialityFlags,
+		PartialityCause:    resolved.Cause,
 		Annotations:        annotations,
 		Toolchain:          toolchain,
 		GoFloor:            goFloor,

@@ -25,8 +25,11 @@ type surfacesSnapshot struct {
 	Unrecognised   string
 	Inactive       []scriptsurface.Site
 	ConfigNamed    bool
-	// UnreadAt is the first surface the walk could not read in full (scanSurfaces).
-	UnreadAt string
+	// UnreadAt is the first surface the walk could not read in full (scanSurfaces). WithheldOn and
+	// UnreadPaths name every surface behind the withhold (surfaceTrace).
+	UnreadAt    string
+	WithheldOn  []string `json:",omitempty"`
+	UnreadPaths []string `json:",omitempty"`
 }
 
 type pipInstallSnapshot struct {
@@ -113,9 +116,9 @@ func versionSurfacesCached(ctx context.Context, root string) (manifests []string
 
 // surfacesSnapshotOf scans the tree at root into the snapshot the run cache stores.
 func surfacesSnapshotOf(root string) surfacesSnapshot {
-	var at string
-	s := snapshotSurfaces(scanSurfaces(root, nil, &at))
-	s.UnreadAt = at
+	var tr surfaceTrace
+	s := snapshotSurfaces(scanSurfaces(root, nil, &tr))
+	s.UnreadAt, s.WithheldOn, s.UnreadPaths = tr.first, tr.withheldOn, tr.unread
 	return s
 }
 

@@ -95,6 +95,11 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 	)
 	want := normalizePyCoordinate(req.Coordinate)
 	manifests, parseFailed, scriptWithheld, installs, poetry, tooling, unrecognised, inactive, configNamed := versionSurfacesCached(ctx, req.BuildDir)
+	var cause string
+	if parseFailed {
+		withheldOn, unreadAt := surfaceTraceCached(ctx, req.BuildDir)
+		cause = surfaceCause(unreadAt, withheldOn, scriptWithheld)
+	}
 	if tooling[want] {
 		parseFailed, scriptWithheld = true, true
 	}
@@ -102,6 +107,7 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 		// An install the answer takes to be inactive is an assumption: in strict mode it withholds as
 		// an install the lane cannot read does. versionSurfacesCached is keyed by the build dir alone
 		// and holds the same snapshot for both modes; strict is applied after it.
+		cause = joinCause(cause, strictCause(inactive))
 		parseFailed, scriptWithheld = true, true
 		inactive = nil
 	}
@@ -134,6 +140,9 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 		part = plugin.Partial(plugin.PartialReasonToolFailure, plugin.PartialReasonUnrecognisedInstallSurface+":"+unrecognised)
 	case parseFailed:
 		part = plugin.Partial(plugin.PartialReasonToolFailure)
+	}
+	if !part.Complete && slices.Contains(part.Reasons, plugin.PartialReasonToolFailure) {
+		part.Cause = cause
 	}
 
 	covers := coverageCovers(req.BuildDir, req.Coordinate, manifests, installs, configNamed)

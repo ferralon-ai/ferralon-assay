@@ -3,6 +3,8 @@ package jsanalysis
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -105,7 +107,8 @@ func TestResolveVersions_SurfaceCause(t *testing.T) {
 }
 
 // TestResolveVersions_SurfaceCauseCached: the cause survives the run cache a scan always sets, on
-// the walk that fills it and on the one that reads it back.
+// the walk that fills it and on the one that reads it back. The surface is removed between the
+// passes, so only a read of the cached entry still names it.
 func TestResolveVersions_SurfaceCauseCached(t *testing.T) {
 	const want = "install commands at install.sh may install a package no lockfile read here names"
 	dir := writeLockTree(t, map[string]string{
@@ -121,6 +124,9 @@ func TestResolveVersions_SurfaceCauseCached(t *testing.T) {
 		}
 		if res.Partiality.Cause != want {
 			t.Errorf("pass %d: cause = %q, want %q", pass, res.Partiality.Cause, want)
+		}
+		if err := os.Remove(filepath.Join(dir, "install.sh")); err != nil && pass == 0 {
+			t.Fatal(err)
 		}
 	}
 }

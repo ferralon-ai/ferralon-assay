@@ -58,7 +58,7 @@ func assess(ctx context.Context, req assessment.Request, opts ...pipeline.Assess
 // siblingInstanceFindings returns a finding for each other major version of the assessed Go module
 // that the build carries (pipeline.SiblingInstances): the same advisory assessed once more with that
 // instance selected, so each package instance has its own verdict and call path. A sibling the scan
-// stopped before, or whose assessment failed, still gets its row, with no package, as for any advisory.
+// stopped before, that ran past the per-advisory time limit, or whose assessment failed, still gets its row, with no package, as for any advisory.
 func siblingInstanceFindings(analysis context.Context, areq assessment.Request, st artifact.Store, assessmentID string, opts []pipeline.AssessOption, sbom []report.Package, mods goModules, invNotes []report.PartialityNote) ([]report.AdvisoryFinding, []report.PartialityNote) {
 	var (
 		findings []report.AdvisoryFinding
@@ -68,6 +68,10 @@ func siblingInstanceFindings(analysis context.Context, areq assessment.Request, 
 		sst, sid, stopped, err := assessWithin(analysis, areq, append(opts[:len(opts):len(opts)], pipeline.WithSelectedModule(module))...)
 		if stopped {
 			findings = append(findings, cutShortFinding(areq.Vulnerability))
+			continue
+		}
+		if limit, ok := cappedBy(err); ok {
+			findings = append(findings, cappedFinding(areq.Vulnerability, limit))
 			continue
 		}
 		if err != nil {

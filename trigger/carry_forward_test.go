@@ -128,6 +128,35 @@ func TestRunBaseline_CarryOrdering(t *testing.T) {
 			want:  []string{"GO-T-3", "GO-T-1", "GO-T-2"},
 		},
 		{
+			name:  "a capped advisory runs after the rest of its band",
+			store: func() *memStore { return storedCapped(cutShortCorpus[1:], cutShortCorpus[:1]) },
+			want:  []string{"GO-T-2", "GO-T-3", "GO-T-1"},
+		},
+		{
+			name:  "a capped advisory runs after a lower signal priority",
+			store: func() *memStore { return storedCapped(cutShortCorpus[:2], cutShortCorpus[2:]) },
+			sig:   true,
+			want:  []string{"GO-T-2", "GO-T-1", "GO-T-3"},
+		},
+		{
+			name:  "band beats capped",
+			store: func() *memStore { return storedCapped(cutShortCorpus[1:], cutShortCorpus[:1]) },
+			bands: map[string]Band{"GO-T-1": BandImmediate},
+			want:  []string{"GO-T-1", "GO-T-2", "GO-T-3"},
+		},
+		{
+			name:  "carried first, capped last",
+			store: func() *memStore { return storedCutAndCapped(cutShortCorpus[2:], cutShortCorpus[:1]) },
+			want:  []string{"GO-T-3", "GO-T-2", "GO-T-1"},
+		},
+		{
+			name: "a capped advisory whose source differs is not capped",
+			store: func() *memStore {
+				return storedCapped(cutShortCorpus[1:], []assessment.VulnRef{{ID: "GO-T-1", Source: "osv"}})
+			},
+			want: []string{"GO-T-1", "GO-T-2", "GO-T-3"},
+		},
+		{
 			name: "a carried advisory whose source differs is not carried",
 			store: func() *memStore {
 				return storedCorpus(cutShortCorpus[:2], []assessment.VulnRef{{ID: "GO-T-3", Source: "osv"}})
@@ -373,4 +402,16 @@ func TestCarryIsSchedulerOnly(t *testing.T) {
 	if !reflect.DeepEqual(plain.Advisories, carried.Advisories) {
 		t.Errorf("a completed scan's verdicts depend on order:\nplain   %+v\ncarried %+v", plain.Advisories, carried.Advisories)
 	}
+}
+
+// storedCutAndCapped is a stored baseline holding a scan_cut_short row for each of cut and an
+// advisory_time_limit row for each of capped.
+func storedCutAndCapped(cut, capped []assessment.VulnRef) *memStore {
+	store := storedCorpus(nil, cut)
+	rep := store.state.Report
+	for _, adv := range capped {
+		rep.Advisories = append(rep.Advisories, cappedFinding(adv, testAdvisoryLimit))
+	}
+	rep.Partiality = append(rep.Partiality, cappedNote)
+	return store
 }

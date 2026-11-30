@@ -147,13 +147,13 @@ func cutShortRetry(prior *report.Report, newIDs []string, retry []report.Advisor
 	}
 	assessed := map[string]bool{}
 	for _, f := range prior.Advisories {
-		if f.UndeterminedReason != report.ReasonScanCutShort {
+		if !noVerdictRow(f) {
 			assessed[f.Advisory.ID+"\x00"+f.Advisory.Source] = true
 		}
 	}
 	for _, f := range prior.Advisories {
 		key := f.Advisory.ID + "\x00" + f.Advisory.Source
-		if f.UndeterminedReason != report.ReasonScanCutShort || done[key] || assessed[key] || (f.Advisory.Source == osvSource && slices.Contains(newIDs, f.Advisory.ID)) {
+		if !noVerdictRow(f) || done[key] || assessed[key] || (f.Advisory.Source == osvSource && slices.Contains(newIDs, f.Advisory.ID)) {
 			continue
 		}
 		done[key] = true

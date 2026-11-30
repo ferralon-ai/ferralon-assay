@@ -645,6 +645,11 @@ func partialityLine(n report.PartialityNote) string {
 		return "The scan was cut short before it finished, so one or more advisories have no verdict and are counted as not assessed."
 	case report.PartialReasonDependencyCodeUnavailable:
 		return dependencyCodeUnavailableLine(scope, []string{n.Detail}, n.Detail)
+	case report.ReasonAdvisoryTimeLimit:
+		if n.Detail != "" {
+			return fmt.Sprintf("Some advisories' analysis ran past the per-advisory time limit and was stopped (%s). Each has no verdict and is counted as not assessed; a later run assesses it again.", mdCode(n.Detail))
+		}
+		return "Some advisories' analysis ran past the per-advisory time limit and was stopped, so they have no verdict and are counted as not assessed. A later run assesses them again."
 	case report.ReasonDependencyNotFetched:
 		return fmt.Sprintf("Some advisories were last assessed on a run that did not read all the %s code the lockfile pins, so the verdicts that run reached are withheld and counted as not assessed. A later run that reads that code assesses them again.", scope)
 	case plugin.PartialReasonToolFailure:

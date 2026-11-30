@@ -192,10 +192,11 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 	// here; the admitted slice is plain VulnRefs with band stripped, so band never crosses
 	// the S1 seam into a pipeline/verdict struct (inv.5). Fail-open: an absent band admits.
 	// The same gate orders the loop: by band, then the advisories the stored report holds a
-	// scan_cut_short row for, then by the run's EPSS/KEV signals (KEV-listed, then EPSS
-	// descending, then the rest in input order), so a scan that stops early has retried what the
-	// last one left and then assessed the likeliest-exploited advisories; with no signals or prior
-	// the order is the input's.
+	// scan_cut_short row for, then every advisory it holds no advisory_time_limit row for, then
+	// by the run's EPSS/KEV signals (KEV-listed, then EPSS descending, then the rest in input
+	// order), so a scan that stops early has retried what the last one left and then assessed the
+	// likeliest-exploited advisories, and an advisory the last run capped is retried only with
+	// what the rest of its band leaves; with no signals or prior the order is the input's.
 	var prior *statestore.State
 	if readPrior != nil {
 		var err error
@@ -249,6 +250,8 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 	// cut and rows count the rows the scan stopped before assessing and all rows, sibling
 	// instances included, so the note's count is the number of scan_cut_short rows.
 	cut, rows, carriedAssessed := 0, len(admitted.Admitted), 0
+	// capped is whether a row, a sibling instance's included, ran past the per-advisory time limit.
+	capped := false
 	var assessed []report.Advisory
 	passes := newAdvisoryPasses(analysis, requestsFor(admitted.Admitted, req.Codebase), assessOpts)
 	defer passes.close()
@@ -258,6 +261,11 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 		if stopped {
 			b.AddFinding(cutShortFinding(adv))
 			cut++
+			continue
+		}
+		if limit, ok := cappedBy(err); ok {
+			b.AddFinding(cappedFinding(adv, limit))
+			capped = true
 			continue
 		}
 		if err != nil {
@@ -296,11 +304,15 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 			if sf.UndeterminedReason == report.ReasonScanCutShort {
 				cut++
 			}
+			capped = capped || sf.UndeterminedReason == report.ReasonAdvisoryTimeLimit
 		}
 		b.AddPartiality(sibNotes...)
 	}
 	if cut > 0 {
 		b.AddPartiality(cutShortNote(cut, rows, stopCause(analysis), carriedAssessed))
+	}
+	if capped {
+		b.AddPartiality(cappedNote)
 	}
 
 	b.WithProvenance(withSignals(report.Provenance{

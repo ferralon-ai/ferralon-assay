@@ -340,6 +340,17 @@ inputs:
       value fails the run on it. An explicitly empty value also means 15m.
     required: false
     default: "15m"
+  advisory-timeout:
+    description: >-
+      How long any one advisory's analysis may run, as a duration such as 10m, forwarded to the
+      scanner as ASSAY_ADVISORY_TIMEOUT. An advisory that runs past it is stopped and reported
+      undetermined (advisory_time_limit) with the limit named, never as safe; the scan goes on to
+      the next advisory, and a later cve-watch run assesses it again. Empty, the default, is a third
+      of scan-timeout (5m at the 15m default; no limit when scan-timeout is 0); 0 sets no limit.
+      VERSION REQUIREMENT: a scanner release that reads ASSAY_ADVISORY_TIMEOUT; one that predates it
+      ignores the variable and sets no per-advisory limit.
+    required: false
+    default: ""
   strictness:
     description: >-
       How the analysis treats an assumption it inferred, forwarded to the scanner as
@@ -864,6 +875,7 @@ runs:
         # 0 sets no limit; empty (a caller forwarding an unset input) falls back to the 15m default.
         # An env var, so a scanner release that predates it ignores it.
         ASSAY_SCAN_TIMEOUT: ${{ inputs.scan-timeout || '15m' }}
+        ASSAY_ADVISORY_TIMEOUT: ${{ inputs.advisory-timeout }}
         ASSAY_STRICTNESS: ${{ inputs.strictness }}
         GITHUB_TOKEN: ${{ github.token }}
         # Route every ${{ }} value through the step env and reference it as a shell $VAR below,

@@ -262,6 +262,13 @@ Action's own setup, so the scan ends itself first. The Action defaults `scan-tim
 one is set. Either way, a job timeout or cancellation still stops analysis and gives the scan a few seconds to publish what it assessed. The Action's
 `scan-truncated` output is `true` when either happened.
 
+One advisory's analysis may also run for at most `advisory-timeout` (the `-advisory-timeout` flag or
+`ASSAY_ADVISORY_TIMEOUT`), a third of `scan-timeout` unless set (`5m` at the `15m` default; no limit
+when the scan has none), so one slow advisory cannot spend the whole scan. An advisory that runs past
+it is stopped and reported undetermined (`advisory_time_limit`) with the limit named, never as safe;
+the scan goes on to the next advisory, and a later `cve-watch` run assesses it again under the same
+limit. The next baseline assesses it after the rest of its band. `0` sets no per-advisory limit.
+
 ## Advisory corpus
 
 Advisories load from an external advisory corpus, and **a run must consume one** — point the

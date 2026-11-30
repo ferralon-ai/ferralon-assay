@@ -147,6 +147,10 @@ func (p *advisoryPasses) settledStore(i int) (artifact.Store, string) {
 // An advisory the first pass disqualified keeps its result when the scan has since stopped: nothing
 // the later stages would add is read, and the stop cannot have touched work that finished before it.
 // Every other advisory the scan stopped before finishing is stopped.
+//
+// The analysis runs under the per-advisory time limit analysis carries (WithAdvisoryTimeLimit). An
+// advisory not disqualified whose analysis runs past it returns a cappedError, its result discarded
+// as a stopped one is, and the scan goes on to the next.
 func (p *advisoryPasses) assess(i int) (artifact.Store, string, bool, error) {
 	s := p.staged[i]
 	p.staged[i] = nil
@@ -168,11 +172,17 @@ func (p *advisoryPasses) assess(i int) (artifact.Store, string, bool, error) {
 		return s.store, s.id, false, nil
 	}
 	start := time.Now()
-	err := pipeline.NewOrchestrator(s.assessments, s.store, p.analyze, pipeline.ResumingRun()).Run(p.analysis, s.id)
+	capped, release := withAdvisoryTimeLimit(p.analysis)
+	err := pipeline.NewOrchestrator(s.assessments, s.store, p.analyze, pipeline.ResumingRun()).Run(capped, s.id)
+	hit := hitLimit(capped)
+	release()
 	if p.analysis.Err() != nil && !s.settled {
 		return nil, "", true, nil
 	}
 	observeAssessed(p.analysis, s.vuln, start.Add(-s.elapsed))
+	if hit && !s.settled {
+		return nil, "", false, &cappedError{limit: advisoryTimeLimit(p.analysis)}
+	}
 	if err != nil && p.analysis.Err() == nil {
 		return nil, "", false, fmt.Errorf("trigger: assess %s: %w", s.vuln.ID, err)
 	}

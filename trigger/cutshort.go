@@ -35,16 +35,25 @@ func scanOptions(opts []pipeline.AssessOption) []pipeline.AssessOption {
 // stopped before the assessment returned. A stopped assessment's result is discarded whether it
 // succeeded or failed: a stage may swallow the cancellation and return a result built on work it
 // never finished, and a refutation resting on that would be a false negative.
+//
+// The assessment runs under the per-advisory time limit analysis carries; one that runs past it is
+// discarded the same way and returns a cappedError.
 func assessWithin(analysis context.Context, areq assessment.Request, opts ...pipeline.AssessOption) (artifact.Store, string, bool, error) {
 	if analysis.Err() != nil {
 		return nil, "", true, nil
 	}
 	start := time.Now()
-	st, assessmentID, err := assess(analysis, areq, opts...)
+	capped, release := withAdvisoryTimeLimit(analysis)
+	st, assessmentID, err := assess(capped, areq, opts...)
+	hit := hitLimit(capped)
+	release()
 	if analysis.Err() != nil {
 		return nil, "", true, nil
 	}
 	observeAssessed(analysis, areq.Vulnerability, start)
+	if hit {
+		return nil, "", false, &cappedError{limit: advisoryTimeLimit(analysis)}
+	}
 	return st, assessmentID, false, err
 }
 

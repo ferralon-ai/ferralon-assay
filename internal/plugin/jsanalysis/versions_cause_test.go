@@ -104,6 +104,27 @@ func TestResolveVersions_SurfaceCause(t *testing.T) {
 	}
 }
 
+// TestResolveVersions_SurfaceCauseCached: the cause survives the run cache a scan always sets, on
+// the walk that fills it and on the one that reads it back.
+func TestResolveVersions_SurfaceCauseCached(t *testing.T) {
+	const want = "install commands at install.sh may install a package no lockfile read here names"
+	dir := writeLockTree(t, map[string]string{
+		"package.json":      `{"name":"app","version":"1.0.0","dependencies":{"express":"4.19.2"}}`,
+		"package-lock.json": `{"name":"app","lockfileVersion":3,"packages":{"":{"name":"app","version":"1.0.0","dependencies":{"express":"4.19.2"}},"node_modules/express":{"version":"4.19.2"}}}`,
+		"install.sh":        "npm install left-pad\n",
+	})
+	ctx := WithRunCacheDir(context.Background(), t.TempDir())
+	for pass := range 2 {
+		res, err := ResolveDependencyVersions(ctx, plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: "express"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.Partiality.Cause != want {
+			t.Errorf("pass %d: cause = %q, want %q", pass, res.Partiality.Cause, want)
+		}
+	}
+}
+
 // TestSurfaceCause covers the cause's text for each combination the walk can report, including a
 // withhold on the build's commands as a whole, which names no surface.
 func TestSurfaceCause(t *testing.T) {

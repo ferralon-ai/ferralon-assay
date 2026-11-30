@@ -208,7 +208,7 @@ The lane hands the paid tier a call-graph path and the sink's package coordinate
 
 **Trigger.** Advisory symbol is internal to the dependency (a private helper, or a method the app reaches through an instance) rather than a name first-party code imports, e.g. Django's password hashers reached through `check_password`.
 
-**Effect.** No boundary node to resolve onto; the row is `undetermined` (`analysis_did_not_run`), never a candidate and never a clear.
+**Effect.** No boundary node to resolve onto, so nothing is searched. A row that version or absence does not disqualify is `undetermined` (`vulnerable_symbol_unresolved`, or `analysis_did_not_run` when another limit held the run), never a candidate and never a clear.
 
 ### PYTHON-TAINT-PATH-ONLY
 

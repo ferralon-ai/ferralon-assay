@@ -716,7 +716,11 @@ func (v *Veto) backstop(path string, head []byte) (string, bool) {
 	var why string
 	switch {
 	case source:
+		if pythonScript(path, head) {
+			v.scriptDirs = v.scriptCwds(path)
+		}
 		line, why = v.backstopLiterals(src, hash, !hash)
+		v.scriptDirs = nil
 	case shellDir(v.root, path):
 		line, why = v.valueText(src, true)
 		line++
@@ -1434,7 +1438,56 @@ func (v *Veto) installAt(seg segment, recipe, piped bool) string {
 	if !v.segmentHasToken(named) && !expandedInstall(words) || v.readOnly(seg) {
 		return ""
 	}
-	return v.command(seg, &hostCursor{v: v, unknown: true}, 0)
+	cur := &hostCursor{v: v, unknown: true}
+	if len(v.scriptDirs) > 0 && requirementInstall(words) {
+		cur = &hostCursor{v: v, dirs: slices.Clone(v.scriptDirs)}
+	}
+	return v.command(seg, cur, 0)
+}
+
+// pythonScript reports whether the source file at path is Python: a .py file or one whose #!
+// line names a python interpreter.
+func pythonScript(path string, head []byte) bool {
+	if strings.EqualFold(filepath.Ext(path), ".py") {
+		return true
+	}
+	rest, ok := bytes.CutPrefix(head, []byte("#!"))
+	first, _, _ := bytes.Cut(rest, []byte("\n"))
+	return ok && bytes.Contains(first, []byte("python"))
+}
+
+// scriptCwds returns the directories a pip install -r in the Python script at path is read
+// from: the script's own directory and, when that is a subdirectory, the build root, where a
+// build runs a script by its path from. A relative file binds only when each of them reads it
+// (Binder.Hosts), so a file beside the script that a run from the root would not find, or one
+// the root holds that is not read, stays withheld. A script outside the build has none.
+func (v *Veto) scriptCwds(path string) []string {
+	dir := filepath.Dir(path)
+	if !v.inRoot(dir) {
+		return nil
+	}
+	if dir == v.root {
+		return []string{dir}
+	}
+	return []string{dir, v.root}
+}
+
+// requirementInstall reports whether words are an install with -r (or --requirement) naming a
+// relative literal file: the one form a script's own directory binds. What may run is still
+// Spec.Allowed's to decide.
+func requirementInstall(words []string) bool {
+	at := slices.Index(words, "install")
+	if at < 0 {
+		return false
+	}
+	for i := at + 1; i+1 < len(words); i++ {
+		if words[i] != "-r" && words[i] != "--requirement" {
+			continue
+		}
+		p := words[i+1]
+		return p != "" && !filepath.IsAbs(p) && !strings.ContainsAny(p, "$`*?[{~")
+	}
+	return false
 }
 
 // urlRE matches a word that is only a URL. A URL is an argument, never what a command runs,

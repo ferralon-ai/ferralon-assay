@@ -388,3 +388,95 @@ func TestFloorWorkflowSummaryLoneArtifact(t *testing.T) {
 		t.Errorf("exit %d, want 0\n%s", code, out)
 	}
 }
+
+// TestFloorWorkflowWait runs the summary job's wait step against a stubbed gh that lists this run's
+// artifacts. With every planned fixture's artifact listed it passes the counts on; when one is still
+// missing at the deadline it still exits 0, naming the missing one, so Summarize runs and reports that
+// fixture as "no observation" with the run incomplete (2) rather than the run losing its summary.
+func TestFloorWorkflowWait(t *testing.T) {
+	needTools(t, "bash", "jq", "comm", "paste")
+	wait := stepRun(t, "summary", "expected-artifacts.txt")
+	summarize := stepRun(t, "summary", "GITHUB_STEP_SUMMARY")
+	matrix, err := json.Marshal(map[string][]ListEntry{"include": {{Name: "a"}, {Name: "b"}, {Name: "c"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name                    string
+		listed                  []string // fixtures whose floor-obs artifact the listing shows
+		found, planned, missing string
+		summaryExit             int
+	}{
+		{"all listed", []string{"a", "b", "c"}, "3", "3", "", 0},
+		{"one missing at the deadline", []string{"a", "c"}, "2", "3", "floor-obs-b", 2},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// gh applies the step's --jq itself, so the stub prints what that filter would: one name a line.
+			listing := "floor-plan\n"
+			for _, n := range tc.listed {
+				listing += "floor-obs-" + n + "\n"
+			}
+			if err := os.WriteFile(filepath.Join(dir, "listing.txt"), []byte(listing), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\ncat \"$GH_LISTING\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			outputs := filepath.Join(dir, "outputs.txt")
+			code, out := runScript(t, dir, wait, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
+				"GH_LISTING="+filepath.Join(dir, "listing.txt"), "MATRIX="+string(matrix), "WAIT_SECONDS=0",
+				"GITHUB_REPOSITORY=o/r", "GITHUB_RUN_ID=1", "GITHUB_OUTPUT="+outputs)
+			if code != 0 {
+				t.Fatalf("wait step exit %d, want 0: the steps after it must still run\n%s", code, out)
+			}
+			if tc.missing != "" && !strings.Contains(out, "::warning title=Floor run::") {
+				t.Errorf("the wait step does not warn about the missing artifact:\n%s", out)
+			}
+			raw, err := os.ReadFile(outputs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+				k, v, _ := strings.Cut(line, "=")
+				got[k] = v
+			}
+			if want := map[string]string{"found": tc.found, "planned": tc.planned, "missing": tc.missing}; !reflect.DeepEqual(got, want) {
+				t.Errorf("outputs %v, want %v", got, want)
+			}
+
+			// Download as download-artifact would, then summarize with the wait step's counts.
+			for _, n := range tc.listed {
+				d := filepath.Join(dir, "floor-observations", "floor-obs-"+n)
+				data, err := json.Marshal(RunSummary{Schema: "x", Fixtures: []FixtureSummary{{Fixture: n, Outcome: OutcomePass, Counts: Counts{Met: 1}}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(d, "summary.json"), data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, out = runScript(t, dir, summarize, "MATRIX="+string(matrix), "GITHUB_STEP_SUMMARY="+filepath.Join(dir, "step.md"),
+				"OBS_FOUND="+got["found"], "OBS_PLANNED="+got["planned"])
+			if code != tc.summaryExit {
+				t.Errorf("Summarize exit %d, want %d\n%s", code, tc.summaryExit, out)
+			}
+			md, _ := os.ReadFile(filepath.Join(dir, "step.md"))
+			if line := "floor-obs artifacts: " + tc.found + " of " + tc.planned + " fixtures"; !strings.Contains(string(md), line) {
+				t.Errorf("the summary lacks %q:\n%s", line, md)
+			}
+			if tc.missing != "" && !strings.Contains(string(md), "| b | no observation |") {
+				t.Errorf("the table does not report b as without an observation:\n%s", md)
+			}
+		})
+	}
+}

@@ -1373,7 +1373,18 @@ var stdinShells = map[string]bool{"sh": true, "bash": true, "zsh": true, "dash":
 // per stage of a pipeline, cut at each | or |&, spaced or not (get-pip.py|python3 -) but never
 // within ||, inside a process substitution too, so a name in it still reaches the rule and
 // feedsInput still follows the pipe past a tee >(sha256sum) or into tee >(cat | python3 -).
+// A newline ends a command as ; does (shellLines): the commands of every line are one list, so
+// only the first of the whole text is its first command.
 func backstopSegments(text string) []segment {
+	if strings.Contains(text, "\n") {
+		var segs []segment
+		for _, l := range shellLines(text) {
+			if strings.TrimSpace(l) != "" {
+				segs = append(segs, backstopSegments(l)...)
+			}
+		}
+		return segs
+	}
 	if segs, ok, _ := shellSegments(text); ok {
 		return segs
 	}
@@ -1396,6 +1407,28 @@ func backstopSegments(text string) []segment {
 		}
 	}
 	return append(segs, segment{words: words, expands: expands})
+}
+
+// shellLines splits shell text into its lines, a line ending in an odd run of backslashes
+// joined to the next as the shell joins it. A quote is not followed across a line: each part
+// of a quoted newline is read as a command, which may withhold where the shell would not, but
+// never binds a command the shell runs after a cd.
+func shellLines(text string) []string {
+	var out []string
+	var cont string
+	for _, l := range strings.Split(text, "\n") {
+		l = cont + strings.TrimSuffix(l, "\r")
+		cont = ""
+		if n := len(l) - len(strings.TrimRight(l, `\`)); n%2 == 1 {
+			cont = l[:len(l)-1]
+			continue
+		}
+		out = append(out, l)
+	}
+	if cont != "" {
+		out = append(out, cont)
+	}
+	return out
 }
 
 // pipeAt returns the index in w of the first | that no other | adjoins, or -1.
@@ -1471,8 +1504,40 @@ func pythonScript(path string, head []byte) bool {
 
 // cwdRE matches what in a Python script may set the working directory a command runs in: a
 // chdir (os.chdir, os.fchdir, contextlib.chdir), a cwd argument or key (subprocess.run(...,
-// cwd=d), {"cwd": d}), a cwd or cd call given a directory (local.cwd(d), c.cd(d)), and pushd.
-var cwdRE = regexp.MustCompile(`(?i)chdir|\bcwd\b["']?\s*(?:=[^=]|:)|\b(?:cwd|cd)\s*\(\s*[^)\s]|\bpushd\b`)
+// cwd=d), {"cwd": d}, kw["cwd"] = d, kw.setdefault('cwd', d)), a cwd or cd call given a
+// directory (local.cwd(d), c.cd(d), Fabric's lcd(d)), and pushd.
+var cwdRE = regexp.MustCompile(`(?i)chdir|\bcwd\b["']?\s*(?:=[^=]|:)|["']cwd["']|\b(?:cwd|l?cd)\s*\(\s*[^)\s]|\bpushd\b`)
+
+// withRE matches a line that opens a with block.
+var withRE = regexp.MustCompile(`^\s*(?:async\s+)?with\b`)
+
+// inWith reports whether the Python statement at off in src sits in a with block, on the with
+// line or under it. A context manager may move the working directory, and a project's own
+// (with working_directory(d):) cannot be listed as cwdRE lists Fabric's and invoke's, so a
+// script's own directory binds no install inside one. Indentation finds the blocks: each line
+// above that is indented less than the last one read opens a block the statement is in.
+func inWith(src string, off int) bool {
+	start := strings.LastIndexByte(src[:off], '\n') + 1
+	if withRE.MatchString(src[start:off]) {
+		return true
+	}
+	ind := indent(src[start:off])
+	for start > 0 && ind > 0 {
+		end := start - 1
+		start = strings.LastIndexByte(src[:end], '\n') + 1
+		l := src[start:end]
+		if t := strings.TrimSpace(l); t == "" || t[0] == '#' {
+			continue
+		}
+		if n := indent(l); n < ind {
+			if withRE.MatchString(l) {
+				return true
+			}
+			ind = n
+		}
+	}
+	return false
+}
 
 // movesCwd reports whether the Python script src may move the working directory a command it
 // runs reads a relative file from (cwdRE). Its own directory then is not where pip reads a
@@ -1666,8 +1731,10 @@ type literal struct {
 const maxTemplate = 8 << 10
 
 // literals returns the string literals of src, outside comments: # comments when hash, //
-// and /* */ comments when slash. A ' or " literal ends at its line; a triple-quoted one is a
-// docstring and is passed over.
+// and /* */ comments when slash. A ' or " literal ends at its line; a triple-quoted one runs
+// across lines, and is read only where a literal is (a docstring is given to nothing that runs
+// it). A \n, \r or \t escape is the character it stands for, so the lines of a literal's
+// shell text stay apart; any other escaped character is itself.
 func literals(src string, hash, slash bool) []literal {
 	var out []literal
 	for i := 0; i < len(src); i++ {
@@ -1686,11 +1753,13 @@ func literals(src string, hash, slash bool) []literal {
 				i = len(src)
 			}
 		case (c == '"' || c == '\'') && strings.HasPrefix(src[i:], strings.Repeat(string(c), 3)):
-			if j := strings.Index(src[i+3:], strings.Repeat(string(c), 3)); j >= 0 {
-				i += j + 5
-			} else {
+			j := strings.Index(src[i+3:], strings.Repeat(string(c), 3))
+			if j < 0 {
 				i = len(src)
+				break
 			}
+			out = append(out, literal{text: unescape(src[i+3 : i+3+j]), off: i, end: i + j + 6})
+			i += j + 5
 		case c == '"' || c == '\'' || c == '`':
 			var b strings.Builder
 			j := i + 1
@@ -1700,6 +1769,8 @@ func literals(src string, hash, slash bool) []literal {
 				}
 				if src[j] == '\\' && j+1 < len(src) {
 					j++
+					b.WriteByte(escaped(src[j]))
+					continue
 				}
 				b.WriteByte(src[j])
 			}
@@ -1710,6 +1781,37 @@ func literals(src string, hash, slash bool) []literal {
 		}
 	}
 	return out
+}
+
+// escaped returns the character the escape \c stands for in a string literal.
+func escaped(c byte) byte {
+	switch c {
+	case 'n':
+		return '\n'
+	case 'r':
+		return '\r'
+	case 't':
+		return '\t'
+	}
+	return c
+}
+
+// unescape returns the text of a triple-quoted literal's body s, its escapes read as escaped
+// reads them.
+func unescape(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			b.WriteByte(escaped(s[i]))
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
 
 // execNames are names, lowercased, that run the command given to them.
@@ -1825,7 +1927,13 @@ func (v *Veto) backstopLiterals(src string, hash, slash bool) (int, string) {
 		} else {
 			segs = backstopSegments(l.text)
 		}
-		if why := v.segments(segs); why != "" {
+		dirs := v.scriptDirs
+		if len(dirs) > 0 && inWith(src, l.off) {
+			v.scriptDirs = nil
+		}
+		why := v.segments(segs)
+		v.scriptDirs = dirs
+		if why != "" {
 			return lineOf(l.off), why
 		}
 		i = j

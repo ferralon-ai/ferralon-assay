@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -750,9 +751,18 @@ func TestVeto_PythonScriptDirectoryMoves(t *testing.T) {
 		{"os.chdir before the call", map[string]string{"tasks.py": "import os, subprocess\nos.chdir(\"/opt/other\")\nsubprocess.call([" + list + "])\n", "reqs.txt": reqs}, true},
 		{"cd earlier in the shell text", map[string]string{"tasks.py": sys("cd vendor && inst install -r reqs.txt"), "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
 		{"cd in an earlier command of the shell text", map[string]string{"tasks.py": sys("cd vendor; inst install -r reqs.txt"), "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"cd on an earlier line of the shell text", map[string]string{"tasks.py": "import os\nos.system(\"\"\"cd vendor\\ninst install -r reqs.txt\"\"\")\n", "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"cd on an earlier line of a multi-line shell text", map[string]string{"tasks.py": "import os\nos.system(\"\"\"\ncd vendor\ninst install -r reqs.txt\n\"\"\")\n", "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"cd on an earlier line of an escaped shell text", map[string]string{"tasks.py": sys(`cd vendor\ninst install -r reqs.txt`), "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"cd through lcd", map[string]string{"fabfile.py": "from fabric.api import lcd, local\nwith lcd(\"vendor\"):\n    local(\"inst install -r reqs.txt\")\n", "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"cwd set as a key of a keyword map", map[string]string{"tasks.py": "import subprocess\nkw = {}\nkw[\"cwd\"] = \"vendor\"\nsubprocess.call([" + list + "], **kw)\n", "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"cwd set as a single-quoted key of a keyword map", map[string]string{"tasks.py": "import subprocess\nkw = {}\nkw['cwd'] = 'vendor'\nsubprocess.call([" + list + "], **kw)\n", "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
 		{"cd through a task context", map[string]string{"tasks.py": "def deps(c):\n    with c.cd(\"vendor\"):\n        c.run(\"inst install -r reqs.txt\")\n", "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
 		{"env runs it from another directory", map[string]string{"tasks.py": call(`"env", "-C", "vendor", `+list, ""), "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
 		{"installer option runs it from another directory", map[string]string{"tasks.py": call(list+`, "--directory", "vendor"`, ""), "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"install inside a project's own with block", map[string]string{"tasks.py": "import subprocess\nfrom util import working_directory\nwith working_directory(\"vendor\"):\n    subprocess.call([" + list + "])\n", "vendor/reqs.txt": reqs, "reqs.txt": reqs}, true},
+		{"install after a with block still binds", map[string]string{"tasks.py": "import subprocess\nwith open(\"log\") as f:\n    f.read()\n\nsubprocess.call([" + list + "])\n", "reqs.txt": reqs}, false},
+		{"one-line shell text still binds", map[string]string{"tasks.py": "import os\nos.system(\"\"\"inst install -r reqs.txt\"\"\")\n", "reqs.txt": reqs}, false},
 		{"cd in a shell of its own still binds", map[string]string{"tasks.py": "import os\nos.system(\"cd vendor\")\nos.system(\"inst install -r reqs.txt\")\n", "reqs.txt": reqs}, false},
 		{"reading the working directory still binds", map[string]string{"tasks.py": "import os, subprocess\nprint(os.getcwd())\nsubprocess.call([" + list + "])\n", "reqs.txt": reqs}, false},
 		{"install first in the shell text still binds", map[string]string{"tasks.py": sys("inst install -r reqs.txt && cd vendor"), "reqs.txt": reqs}, false},
@@ -771,6 +781,79 @@ func TestVeto_PythonScriptDirectoryMoves(t *testing.T) {
 				t.Errorf("withheld = %v (at %q), want %v", got, at, tt.want)
 			}
 		})
+	}
+}
+
+// movesCwd finds what in a Python script may move where a command it runs reads a file from.
+func TestMovesCwd(t *testing.T) {
+	tests := []struct {
+		src  string
+		want bool
+	}{
+		{`subprocess.call(argv, cwd="vendor")`, true},
+		{`os.chdir("vendor")`, true},
+		{`with c.cd("vendor"):`, true},
+		{`with lcd("vendor"):`, true},
+		{`kw["cwd"] = d`, true},
+		{`kw['cwd'] = d`, true},
+		{`kw.setdefault("cwd", d)`, true},
+		{`opts = {"cwd": d}`, true},
+		{`pushd vendor`, true},
+		{`print(os.getcwd())`, false},
+		{`abcd("vendor")`, false},
+		{`subprocess.call(argv)`, false},
+	}
+	for _, tt := range tests {
+		if got := movesCwd(tt.src); got != tt.want {
+			t.Errorf("movesCwd(%q) = %v, want %v", tt.src, got, tt.want)
+		}
+	}
+}
+
+// inWith finds a statement on or under a with line, by indentation.
+func TestInWith(t *testing.T) {
+	tests := []struct {
+		src  string
+		want bool
+	}{
+		{"with lcd(\"vendor\"): local(\"@\")\n", true},
+		{"with d():\n    run(\"@\")\n", true},
+		{"async with d():\n    run(\"@\")\n", true},
+		{"def f():\n    with d():\n\n        # note\n        x = 1\n        run(\n            \"@\")\n", true},
+		{"with d():\n    x = 1\nrun(\"@\")\n", false},
+		{"def f():\n    with d():\n        x = 1\n    run(\"@\")\n", false},
+		{"without(\"@\")\n", false},
+	}
+	for _, tt := range tests {
+		if got := inWith(tt.src, strings.IndexByte(tt.src, '@')); got != tt.want {
+			t.Errorf("inWith(%q) = %v, want %v", tt.src, got, tt.want)
+		}
+	}
+}
+
+// A newline in shell text ends a command as ; does, unless a backslash continues the line.
+func TestBackstopSegmentsLines(t *testing.T) {
+	tests := []struct {
+		text string
+		want []string // each command's words, space-joined
+	}{
+		{"cd vendor\ninst install -r reqs.txt", []string{"cd vendor", "inst install -r reqs.txt"}},
+		{"\r\ncd vendor\r\n\r\ninst install\r\n", []string{"cd vendor", "inst install"}},
+		{"inst install \\\n  -r reqs.txt", []string{"inst install -r reqs.txt"}},
+		{"cd vendor \\\n\ninst install", []string{"cd vendor", "inst install"}},
+		{"echo a\\\\\ninst install", []string{`echo a\`, "inst install"}},
+	}
+	for _, tt := range tests {
+		var got []string
+		for _, seg := range backstopSegments(tt.text) {
+			got = append(got, strings.Join(seg.words, " "))
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("backstopSegments(%q) = %q, want %q", tt.text, got, tt.want)
+		}
+	}
+	if lits := literals(`run("cd vendor\ninst install")`, true, false); len(lits) != 1 || lits[0].text != "cd vendor\ninst install" {
+		t.Errorf("literals read the \\n escape as %+v, want a newline", lits)
 	}
 }
 

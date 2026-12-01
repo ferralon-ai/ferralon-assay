@@ -271,8 +271,11 @@ limit. The next baseline assesses it after the rest of its band, and `pr-inherit
 retry it after every other advisory they assess. `0` sets no per-advisory limit. The limit bounds
 the analysis stages of each package instance an advisory is assessed on: the matching stages every
 advisory runs first are not under it, and each sibling major-version instance is assessed under a
-limit of its own. In a Go build, the analysis the scan's Go advisories share (the govulncheck run, the call graphs and
-the left-out engine) runs once before any of them reaches its analysis stages, under `scan-timeout` alone.
+limit of its own. In a Go build, the analysis the scan's Go advisories share (the govulncheck run,
+the call graphs and the left-out engine) is prepared once for the scanned build, under
+`scan-timeout`, before the first Go advisory's analysis. Shared work it does not prepare (another
+build directory, a sibling instance, or a preparation that failed) is done under the limit of the
+advisory that needs it.
 
 ## Advisory corpus
 

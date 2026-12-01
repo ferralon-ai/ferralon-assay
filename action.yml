@@ -345,9 +345,10 @@ inputs:
       How long the analysis stages of each package instance an advisory is assessed on may run, as a
       duration such as 10m, forwarded to the scanner as ASSAY_ADVISORY_TIMEOUT. The matching stages
       every advisory runs first are not under it, and each sibling major-version instance gets a
-      limit of its own. An advisory that runs past it is stopped and reported
-      undetermined (advisory_time_limit) with the limit named, never as safe; the scan goes on to
-      the next advisory, and a later cve-watch run assesses it again. Empty, the default, is a third
+      limit of its own. In a Go build, the analysis the scan's Go advisories share runs once before
+      any of them reaches its analysis stages, under scan-timeout alone. An advisory that runs past
+      the limit is stopped and reported undetermined (advisory_time_limit) with the limit named, never
+      as safe; the scan goes on to the next advisory, and a later cve-watch run assesses it again. Empty, the default, is a third
       of scan-timeout (5m at the 15m default; no limit when scan-timeout is 0); 0 sets no limit.
       VERSION REQUIREMENT: a scanner release that reads ASSAY_ADVISORY_TIMEOUT; one that predates it
       ignores the variable and sets no per-advisory limit.

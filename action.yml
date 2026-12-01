@@ -342,8 +342,10 @@ inputs:
     default: "15m"
   advisory-timeout:
     description: >-
-      How long any one advisory's analysis may run, as a duration such as 10m, forwarded to the
-      scanner as ASSAY_ADVISORY_TIMEOUT. An advisory that runs past it is stopped and reported
+      How long the analysis stages of each package instance an advisory is assessed on may run, as a
+      duration such as 10m, forwarded to the scanner as ASSAY_ADVISORY_TIMEOUT. The matching stages
+      every advisory runs first are not under it, and each sibling major-version instance gets a
+      limit of its own. An advisory that runs past it is stopped and reported
       undetermined (advisory_time_limit) with the limit named, never as safe; the scan goes on to
       the next advisory, and a later cve-watch run assesses it again. Empty, the default, is a third
       of scan-timeout (5m at the 15m default; no limit when scan-timeout is 0); 0 sets no limit.
@@ -387,8 +389,8 @@ inputs:
       supplies advisory facts; it does not change which advisories the scan evaluates. Findings are
       ranked by EPSS/KEV from the signals.json at the directory's root when it has one, and
       assessed in that order (KEV-listed first, then by EPSS), after any advisories the previous run
-      in the state repo cut short (within each admission band), so a scan cut short by scan-timeout has assessed the
-      likeliest-exploited first; they carry no priority, and keep the work set's
+      in the state repo cut short (within each admission band), and before any it stopped at
+      advisory-timeout, so a scan cut short by scan-timeout has assessed the likeliest-exploited first; they carry no priority, and keep the work set's
       order, when it has none; nothing is fetched or verified for it. Empty (default) = no
       corpus.
     required: false

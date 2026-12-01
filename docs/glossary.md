@@ -745,11 +745,12 @@ run's `scan_truncated` kind is a `scan_cut_short` limit on the report. *Source:*
 `action.yml:471`, `docs/floor.md:28`.
 
 <a id="advisory-timeout"></a>**`advisory-timeout` / `advisory_time_limit`** — `advisory-timeout`
-bounds one advisory's analysis, a third of `scan-timeout` by default. An advisory that runs past it
+bounds the analysis stages of each package instance an advisory is assessed on, a third of
+`scan-timeout` by default. An advisory that runs past it
 is an undetermined `advisory_time_limit` row naming the limit; the scan goes on to the next, and a
 later `cve-watch` run assesses it again. A pass that retries it does so after the other advisories
-it assesses; a baseline, after the rest of the advisory's band. The limit applies to each package
-instance's analysis stages, not to the matching stages before them. *Source:* `README.md`, `action.yml`. *See also:*
+it assesses; a baseline, after the rest of the advisory's band. The matching stages every advisory
+runs first are not under it, and each sibling major-version instance gets a limit of its own. *Source:* `README.md`, `action.yml`. *See also:*
 [scan-timeout](#scan-timeout).
 
 <a id="scanner-version"></a>**`scanner-version` / `scanner-sha256`** — `scanner-version` names the

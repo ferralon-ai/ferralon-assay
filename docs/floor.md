@@ -476,6 +476,7 @@ table, so a misspelt id fails the tests.
 | `JAVA-FIRST-PARTY-BYTECODE-ABSENT` | java | this tally, named after `first_party_bytecode_absent`; not a matrix id |
 | `PYTHON-DYNAMIC-IMPORT-RUNWIDE` | python | matrix, `python.md` |
 | `PYTHON-NO-CLEAR-PRODUCER` | python | matrix, `python.md` (structural) |
+| `ADVISORY-TIME-LIMIT` | any | this tally, for `advisory_time_limit`; not a matrix id |
 | `SCAN-CUT-SHORT` | any | this tally, for `scan_cut_short`; not a matrix id |
 
 ### Adding a mapping

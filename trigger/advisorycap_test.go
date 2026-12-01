@@ -199,7 +199,7 @@ func storedCapped(assessed, capped []assessment.VulnRef) *memStore {
 	for _, adv := range capped {
 		b.AddFinding(cappedFinding(adv, testAdvisoryLimit))
 	}
-	b.AddPartiality(cappedNote)
+	b.AddPartiality(cappedNote(testAdvisoryLimit))
 	baseline := b.WithProvenance(report.Provenance{CommitSHA: "base-sha", AdvisoryCursor: wiringAdvisory.ID}).Build()
 	return &memStore{state: &statestore.State{Report: &baseline, SBOM: baseline.SBOM, Cursor: wiringAdvisory.ID}}
 }

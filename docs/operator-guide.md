@@ -261,7 +261,8 @@ from the run's (a baseline with no `mode` field reads as practical):
 - `pr-inherit` analyses every advisory in the PR's work set again, including the instances under
   other Go major versions of the same module, and drops every baseline row outside the work set. If
   a stop cut the work set short, a `scan_cut_short` note says the work set may be incomplete, and
-  each advisory the pass stopped before has its own `scan_cut_short` row.
+  each advisory the pass stopped before has its own `scan_cut_short` row. An advisory whose analysis
+  ran past the per-advisory time limit has its own `advisory_time_limit` row.
 - `cve-watch` analyses every stored advisory again, and every stored row of an advisory it retries
   gives way to the new analysis. A row withheld as `dependency_not_fetched` carries no verdict and
   is not retried for the mode change. It stays until a run that records the dependency code it

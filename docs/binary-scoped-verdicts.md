@@ -80,7 +80,7 @@ view's. Counts of verdicts count the row once.
 
 **Which rows can carry one.** Only a `reachable_candidate` row, or an `undetermined` row whose
 `undetermined_reason` is `refutation_withheld`. Every other incomplete reason (`scan_cut_short`,
-`analysis_did_not_run`, `dependency_not_fetched`, `go_toolchain_*`, `tool_failure*`,
+`advisory_time_limit`, `analysis_did_not_run`, `dependency_not_fetched`, `go_toolchain_*`, `tool_failure*`,
 `package_version_unresolved`, `advisory_*` and the rest) cannot: the analysis did not finish for that
 row, so no narrower claim can stand on it. The report validator rejects such a row, naming the reason,
 and the OpenVEX projector emits no scoped statement for it even when validation was bypassed.

@@ -143,6 +143,14 @@
       "caveat": "SCAN-CUT-SHORT",
       "defined_in": "report/report.go",
       "note": "the scan stopped at its time limit; a run-wide note and each row it left unassessed (trigger/cutshort.go)"
+    },
+    {
+      "reason": "advisory_time_limit",
+      "language": "any",
+      "run_wide": false,
+      "caveat": "ADVISORY-TIME-LIMIT",
+      "defined_in": "report/report.go",
+      "note": "one advisory's analysis ran past the per-advisory time limit, by default scan-timeout/3 and overridable with advisory-timeout; its row and a run-wide note (trigger/advisorycap.go)"
     }
   ],
   "structural": [

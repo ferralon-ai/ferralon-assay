@@ -312,7 +312,7 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 		b.AddPartiality(cutShortNote(cut, rows, stopCause(analysis), carriedAssessed))
 	}
 	if capped {
-		b.AddPartiality(cappedNote)
+		b.AddPartiality(cappedNote(advisoryTimeLimit(analysis)))
 	}
 
 	b.WithProvenance(withSignals(report.Provenance{
@@ -390,14 +390,19 @@ type PRInheritResult struct {
 	// AssessedAdvisories names the fast path's work-set advisories the baseline holds no
 	// usable row for — no row, or a scan_cut_short one, which says nothing — that this run
 	// assessed, a failed assessment included; each id once even when two sources share it.
-	// An advisory this run's own stop cut short is in CutShortAdvisories instead. Empty on
-	// the slow path, and on a fast path with a usable row for every advisory.
+	// An advisory this run's own stop cut short is in CutShortAdvisories instead, and one stopped
+	// at the per-advisory time limit in CappedAdvisories. Empty on the slow path, and on a fast
+	// path with a usable row for every advisory.
 	AssessedAdvisories []string
 	// CutShortAdvisories names the fast path's work-set advisories with no usable baseline
 	// row that this run's stop reached before they were assessed, each id once; each has a
 	// scan_cut_short row. An id two sources share is named in each list a source of it
 	// belongs to. Empty on the slow path, and on a fast path the stop cut no advisory short.
 	CutShortAdvisories []string
+	// CappedAdvisories names the fast path's work-set advisories with no usable baseline row
+	// whose analysis this run stopped at the per-advisory time limit, each id once; each has an
+	// advisory_time_limit row. Empty on the slow path.
+	CappedAdvisories []string
 }
 
 // RunPRInherit decides between the fast path and re-analysis and returns the PR's Report.
@@ -445,16 +450,14 @@ func RunPRInherit(ctx context.Context, store statestore.StateStore, req PRInheri
 			return nil, err
 		}
 		res := &PRInheritResult{Report: rep, Inherited: true}
-		cut := make(map[string]struct{})
-		for _, f := range fresh {
-			if f.UndeterminedReason == report.ReasonScanCutShort {
-				cut[f.Advisory.ID+"\x00"+f.Advisory.Source] = struct{}{}
-			}
-		}
+		reasons := noVerdictReasons(fresh)
 		for _, adv := range unrowed {
 			list := &res.AssessedAdvisories
-			if _, ok := cut[adv.ID+"\x00"+adv.Source]; ok {
+			switch reasons[adv.ID+"\x00"+adv.Source] {
+			case report.ReasonScanCutShort:
 				list = &res.CutShortAdvisories
+			case report.ReasonAdvisoryTimeLimit:
+				list = &res.CappedAdvisories
 			}
 			// unrowed holds one entry per (id, source), so two sources sharing an id would name it twice.
 			if !slices.Contains(*list, adv.ID) {

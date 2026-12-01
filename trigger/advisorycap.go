@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/ferralon-ai/ferralon-assay/assessment"
@@ -25,8 +26,11 @@ func WithAdvisoryTimeLimit(analysis context.Context, limit time.Duration) contex
 	return context.WithValue(analysis, advisoryTimeLimitKey{}, limit)
 }
 
-// advisoryTimeLimit is the per-advisory time limit analysis carries, zero for none.
+// advisoryTimeLimit is the per-advisory time limit analysis carries, zero for none or a nil analysis.
 func advisoryTimeLimit(analysis context.Context) time.Duration {
+	if analysis == nil {
+		return 0
+	}
 	limit, _ := analysis.Value(advisoryTimeLimitKey{}).(time.Duration)
 	return limit
 }
@@ -81,19 +85,24 @@ func cappedFinding(adv assessment.VulnRef, limit time.Duration) report.AdvisoryF
 	}
 }
 
-// cappedNote is the one scan-level disclosure for a Report holding advisory_time_limit rows. Each
-// row names its limit, so the note names none and counts nothing: a pass that carries rows forward
-// drops the carried note and states its own when a row it keeps is capped (recountCapped).
-var cappedNote = report.PartialityNote{
-	Reason: report.ReasonAdvisoryTimeLimit,
-	Detail: "one or more advisories' analysis ran past the per-advisory time limit and was stopped, and the scan went on to the next; each such row names the limit. Raise the advisory-timeout input (" + EnvAdvisoryTimeout + ") to give each advisory more time",
+// cappedNote is the one scan-level disclosure for a Report holding advisory_time_limit rows. It
+// names limit, the per-advisory time limit of the run stating it (zero for none). A row carried from
+// an earlier run names the limit it ran under, which may differ, so the note counts nothing: a pass
+// that carries rows forward drops the carried note and states its own when a row it keeps is capped
+// (recountCapped).
+func cappedNote(limit time.Duration) report.PartialityNote {
+	detail := "no per-advisory time limit this run; each capped row names the limit it ran under"
+	if limit > 0 {
+		detail = fmt.Sprintf("%s per-advisory time limit this run; each capped row names the limit it ran under. Raise advisory-timeout (%s) to give each advisory more time", limit, EnvAdvisoryTimeout)
+	}
+	return report.PartialityNote{Reason: report.ReasonAdvisoryTimeLimit, Detail: detail}
 }
 
-// recountCapped is cappedNote when rows hold an advisory_time_limit row, or false.
-func recountCapped(rows []report.AdvisoryFinding) (report.PartialityNote, bool) {
+// recountCapped is cappedNote(limit) when rows hold an advisory_time_limit row, or false.
+func recountCapped(rows []report.AdvisoryFinding, limit time.Duration) (report.PartialityNote, bool) {
 	for _, f := range rows {
 		if f.UndeterminedReason == report.ReasonAdvisoryTimeLimit {
-			return cappedNote, true
+			return cappedNote(limit), true
 		}
 	}
 	return report.PartialityNote{}, false
@@ -113,6 +122,42 @@ func withoutRecounted(notes []report.PartialityNote) []report.PartialityNote {
 
 // EnvAdvisoryTimeout is the environment variable that sets the per-advisory time limit.
 const EnvAdvisoryTimeout = brand.EnvPrefix + "_ADVISORY_TIMEOUT"
+
+// noVerdictReasons maps the (id, source) key of each advisory rows hold a noVerdictRow for to that
+// row's reason. A key holding both a scan_cut_short and an advisory_time_limit row, as one with a
+// capped sibling instance and a cut one does, maps to scan_cut_short: some of the advisory was never
+// assessed at all, so it is not treated as one that ran out its time.
+func noVerdictReasons(rows []report.AdvisoryFinding) map[string]string {
+	reasons := map[string]string{}
+	for _, f := range rows {
+		key := f.Advisory.ID + "\x00" + f.Advisory.Source
+		if noVerdictRow(f) && reasons[key] != report.ReasonScanCutShort {
+			reasons[key] = f.UndeterminedReason
+		}
+	}
+	return reasons
+}
+
+// cappedLast returns advisories with each one rows map to advisory_time_limit (noVerdictReasons)
+// moved after the rest, each part keeping its order. A pass that carries rows forward retries a
+// capped advisory with what the others leave of the budget, so an advisory that ran out its time
+// before cannot cut short the ones after it on every run.
+func cappedLast(advisories []assessment.VulnRef, rows []report.AdvisoryFinding) []assessment.VulnRef {
+	reasons := noVerdictReasons(rows)
+	out := slices.Clone(advisories)
+	slices.SortStableFunc(out, func(a, b assessment.VulnRef) int {
+		ac := reasons[a.ID+"\x00"+a.Source] == report.ReasonAdvisoryTimeLimit
+		bc := reasons[b.ID+"\x00"+b.Source] == report.ReasonAdvisoryTimeLimit
+		switch {
+		case ac == bc:
+			return 0
+		case bc:
+			return -1
+		}
+		return 1
+	})
+	return out
+}
 
 // noVerdictRow reports whether f is a row that says nothing about the codebase because its
 // advisory's analysis did not finish: cut short by the scan's stop, or stopped at the per-advisory

@@ -412,6 +412,6 @@ func storedCutAndCapped(cut, capped []assessment.VulnRef) *memStore {
 	for _, adv := range capped {
 		rep.Advisories = append(rep.Advisories, cappedFinding(adv, testAdvisoryLimit))
 	}
-	rep.Partiality = append(rep.Partiality, cappedNote)
+	rep.Partiality = append(rep.Partiality, cappedNote(testAdvisoryLimit))
 	return store
 }

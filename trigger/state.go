@@ -234,7 +234,7 @@ func inheritBaseline(baseline *report.Report, req PRInheritRequest, state *state
 	if note, ok := recountCutShort(rows, baseline.Partiality, cause); ok {
 		b.AddPartiality(note)
 	}
-	if note, ok := recountCapped(rows); ok {
+	if note, ok := recountCapped(rows, advisoryTimeLimit(req.Analysis)); ok {
 		b.AddPartiality(note)
 	}
 	// THIS run's work-set limits too. Inheriting findings does not inherit the reason the
@@ -328,7 +328,7 @@ func assessUnrowed(ctx context.Context, req PRInheritRequest, baseline *report.R
 	analysis := analysisOr(req.Analysis, ctx)
 	assessOpts := scanOptions(req.AssessOptions)
 	cut := 0
-	advisories = bySignal(advisories, req.Advisories, baseline.Advisories, req.Signals, pipeline.AdvisorySourceOf(req.AssessOptions...))
+	advisories = cappedLast(bySignal(advisories, req.Advisories, baseline.Advisories, req.Signals, pipeline.AdvisorySourceOf(req.AssessOptions...)), baseline.Advisories)
 	passes := newAdvisoryPasses(analysis, requestsFor(advisories, req.Codebase), assessOpts)
 	defer passes.close()
 	for i, adv := range advisories {
@@ -403,7 +403,7 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 	// are assessed again, not inherited.
 	launchChanged := relaunched(baseline.SBOM, req.PRSBOM)
 	cut := 0
-	advisories := bySignal(req.Advisories, req.Advisories, baseline.Advisories, req.Signals, pipeline.AdvisorySourceOf(req.AssessOptions...))
+	advisories := cappedLast(bySignal(req.Advisories, req.Advisories, baseline.Advisories, req.Signals, pipeline.AdvisorySourceOf(req.AssessOptions...)), baseline.Advisories)
 	passes := newAdvisoryPasses(analysis, requestsFor(advisories, req.Codebase), assessOpts)
 	defer passes.close()
 	for i, adv := range advisories {
@@ -532,7 +532,7 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 	if note, ok := recountCutShort(rows, described.Partiality, ownStop(analysis, cut)); ok {
 		b.AddPartiality(note)
 	}
-	if note, ok := recountCapped(rows); ok {
+	if note, ok := recountCapped(rows, advisoryTimeLimit(analysis)); ok {
 		b.AddPartiality(note)
 	}
 
@@ -804,8 +804,8 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 		todo = append(todo, watched{assessment.VulnRef{ID: f.Advisory.ID, Source: f.Advisory.Source}, key, cutKeys[key] || remoded})
 		keyed[key] = struct{}{}
 	}
-	// Most likely exploited first, so a stop reaches the least likely last. A stable sort: with no
-	// signals todo keeps the order above.
+	// Most likely exploited first, so a stop reaches the least likely last, and a retry of a capped
+	// row after every other (cappedLast). A stable sort: with no signals todo keeps the order above.
 	refs := make([]assessment.VulnRef, len(todo))
 	for i, w := range todo {
 		refs[i] = w.ref
@@ -815,7 +815,14 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 	for i := range order {
 		order[i] = i
 	}
-	sort.SliceStable(order, func(a, b int) bool { return prios[order[a]].before(prios[order[b]]) })
+	reasons := noVerdictReasons(prior.Advisories)
+	capped := func(i int) bool { return reasons[todo[i].key] == report.ReasonAdvisoryTimeLimit }
+	sort.SliceStable(order, func(a, b int) bool {
+		if capped(order[a]) != capped(order[b]) {
+			return !capped(order[a])
+		}
+		return prios[order[a]].before(prios[order[b]])
+	})
 	sorted := make([]watched, len(todo))
 	for i, j := range order {
 		sorted[i] = todo[j]
@@ -1047,7 +1054,7 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 	if note, ok := recountCutShort(rows, described.Partiality, ownStop(analysis, cut)); ok {
 		b.AddPartiality(note)
 	}
-	if note, ok := recountCapped(rows); ok {
+	if note, ok := recountCapped(rows, advisoryTimeLimit(analysis)); ok {
 		b.AddPartiality(note)
 	}
 	if cut > 0 || (req.Hold != nil && req.Hold(state.DepFetch)) {

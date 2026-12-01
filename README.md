@@ -267,7 +267,11 @@ One advisory's analysis may also run for at most `advisory-timeout` (the `-advis
 when the scan has none), so one slow advisory cannot spend the whole scan. An advisory that runs past
 it is stopped and reported undetermined (`advisory_time_limit`) with the limit named, never as safe;
 the scan goes on to the next advisory, and a later `cve-watch` run assesses it again under the same
-limit. The next baseline assesses it after the rest of its band. `0` sets no per-advisory limit.
+limit. The next baseline assesses it after the rest of its band, and `pr-inherit` and `cve-watch`
+retry it after every other advisory they assess. `0` sets no per-advisory limit. The limit bounds
+the analysis stages of each package instance an advisory is assessed on: the matching stages every
+advisory runs first are not under it, and each sibling major-version instance is assessed under a
+limit of its own.
 
 ## Advisory corpus
 

@@ -1423,6 +1423,9 @@ func runPRInherit(args []string) error {
 		if len(res.CutShortAdvisories) > 0 {
 			fmt.Fprintf(os.Stdout, "  cut short:  %s (no usable baseline row; the scan stopped before assessing them)\n", strings.Join(res.CutShortAdvisories, ", "))
 		}
+		if len(res.CappedAdvisories) > 0 {
+			fmt.Fprintf(os.Stdout, "  capped:     %s (no usable baseline row; the analysis ran past the per-advisory time limit)\n", strings.Join(res.CappedAdvisories, ", "))
+		}
 	} else {
 		fmt.Fprintf(os.Stdout, "  path:       re-analyzed affected slice\n")
 		changed := strings.Join(res.ChangedPackages, ", ")

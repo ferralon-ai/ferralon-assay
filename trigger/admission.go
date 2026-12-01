@@ -281,16 +281,11 @@ func signalPriorities(subjects, workSet []assessment.VulnRef, rows []report.Advi
 }
 
 // withCarried returns scheduled with the carried flag set on each advisory that prior holds a
-// scan_cut_short row for, and the capped flag on each it holds an advisory_time_limit row for, by
-// ID and source. A row whose advisory is not in scheduled sets nothing: a baseline drops it, never
-// retries it. cve-watch has no work set, so it keeps the row as it was.
+// scan_cut_short row for, and the capped flag on each it holds only advisory_time_limit rows for
+// (noVerdictReasons), by ID and source. A row whose advisory is not in scheduled sets nothing: a
+// baseline drops it, never retries it. cve-watch has no work set, so it keeps the row as it was.
 func withCarried(scheduled []ScheduledAdvisory, prior *report.Report) []ScheduledAdvisory {
-	reasons := map[string]string{}
-	for _, f := range prior.Advisories {
-		if noVerdictRow(f) {
-			reasons[f.Advisory.ID+"\x00"+f.Advisory.Source] = f.UndeterminedReason
-		}
-	}
+	reasons := noVerdictReasons(prior.Advisories)
 	if len(reasons) == 0 {
 		return scheduled
 	}

@@ -1127,6 +1127,11 @@ const (
 	// version and nothing establishes that this version is affected. The path stays on the finding
 	// as evidence.
 	ReasonAdvisoryRangeAbsent = "advisory_range_absent"
+	// ReasonReceiverBehindUnsetField: every path found reaches the advisory's vulnerable code through
+	// an interface call into a method of a type the build makes into an interface value only behind a
+	// branch on a bool struct field no code in the build writes. The path stays on the finding as
+	// evidence; it runs only if that field is set, and the analysis does not decide whether it can be.
+	ReasonReceiverBehindUnsetField = "receiver_behind_unset_field"
 	// ReasonBuildContextNotCompared: the PR-inherit diff compared the dependency set but NOT the
 	// build context (detected project/language/target/runtime/project root). §8 checkbox 12's
 	// build-context clause is unimplemented — PLAN-004's WorkspacePlan exists at checkout time but

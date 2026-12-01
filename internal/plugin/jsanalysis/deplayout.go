@@ -103,8 +103,8 @@ func (l *depLayout) entries() []*depEntry {
 // the locks read here, leaves the whole layout incomplete: neither names the packages it changes.
 func buildDepLayout(ctx context.Context, buildDir string) *depLayout {
 	l := &depLayout{byPath: map[string]*depEntry{}}
-	unread, _, _, inactive, lockAssumed, buildAssumed := installSurfaces(ctx, buildDir, func() map[string]lockInfo { return parsedLocks(buildDir) })
-	l.incomplete, l.inactive, l.lockAssumed, l.buildAssumed = unread, inactive, lockAssumed, buildAssumed
+	f := installSurfaces(ctx, buildDir, func() map[string]lockInfo { return parsedLocks(buildDir) })
+	l.incomplete, l.inactive, l.lockAssumed, l.buildAssumed = f.Unread, f.Inactive, f.LockAssumed, f.BuildAssumed
 	roots, read := discoverProjectRoots(buildDir)
 	if !read {
 		l.incomplete = true

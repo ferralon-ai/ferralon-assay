@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ferralon-ai/ferralon-assay/internal/plugin/buildtree"
@@ -61,11 +62,22 @@ type runFile struct {
 	path, name string
 }
 
+// surfaceTrace names, relative to the build root and slash-separated, the surfaces behind a
+// versionSurfaces withhold. first is the first surface the walk could not read in full, or ""
+// when it read every surface it walked. withheldOn holds every surface an install was withheld on
+// and unread every other surface left unread, each sorted.
+type surfaceTrace struct {
+	first              string
+	withheldOn, unread []string
+	// toolRuns are the surfaces of the tool installs whose order keeps the pins, which withhold
+	// per coordinate (tooling) rather than the build as a whole.
+	toolRuns []string
+}
+
 // scanSurfaces is versionSurfaces, and when runs is not nil it also records there every pip
-// install the script surfaces run that names what it installs (scriptRun). When unreadAt is not
-// nil it records there the first surface the walk could not read in full, relative to root and
-// slash-separated, or leaves it empty when every walked surface was read.
-func scanSurfaces(root string, runs *[]scriptRun, unreadAt *string) (manifests []string, unread, scriptWithheld bool, installs pipInstalls, poetry poetryInstalls, tooling map[string]bool, unrecognised string, inactive []scriptsurface.Site, configNamed bool) {
+// install the script surfaces run that names what it installs (scriptRun). When trace is not nil
+// it records there the surfaces behind the walk's withhold (surfaceTrace).
+func scanSurfaces(root string, runs *[]scriptRun, trace *surfaceTrace) (manifests []string, unread, scriptWithheld bool, installs pipInstalls, poetry poetryInstalls, tooling map[string]bool, unrecognised string, inactive []scriptsurface.Site, configNamed bool) {
 	// A tox.ini whose deps toxDeps reads in full is a manifest here too (parseToxDeps).
 	manifests, walked := walkManifests(root, func(path string) bool {
 		return isManifest(filepath.Base(path)) || toxDepsRead(path)
@@ -110,6 +122,8 @@ func scanSurfaces(root string, runs *[]scriptRun, unreadAt *string) (manifests [
 	var (
 		veto    *scriptsurface.Veto
 		current string // the surface the walk is classifying
+		// mypyAt holds the surfaces that run mypy's install of type stubs.
+		mypyAt = map[string]bool{}
 	)
 	order := &toolOrder{root: root, manifests: manifests}
 	laneAllowed := spec.Allowed
@@ -130,8 +144,9 @@ func scanSurfaces(root string, runs *[]scriptRun, unreadAt *string) (manifests [
 	toxConfigNamed, toxRan := false, false
 	spec.Text = func(src string) {
 		configNamed = configNamed || pipConfigNamedRE.MatchString(src)
-		mypyInstalls = mypyInstalls || installTypesTextRE.MatchString(src) ||
-			installTypesAbbrevRE.MatchString(src) && mypyNamedRE.MatchString(src)
+		if installTypesTextRE.MatchString(src) || installTypesAbbrevRE.MatchString(src) && mypyNamedRE.MatchString(src) {
+			mypyInstalls, mypyAt[current] = true, true
+		}
 		uvConfigNamed = uvConfigNamed || uvConfigNamedRE.MatchString(src)
 		toolConfigNamed = toolConfigNamed || toolConfigNamedRE.MatchString(src)
 		toxConfigNamed = toxConfigNamed || toxConfigNamedRE.MatchString(src)
@@ -158,30 +173,42 @@ func scanSurfaces(root string, runs *[]scriptRun, unreadAt *string) (manifests [
 	}
 	match := func(path string, head []byte) (string, bool) {
 		current = path
-		mypyInstalls = mypyInstalls || mypyConfigInstalls(head) || installTypesLineRE.Match(head)
+		if mypyConfigInstalls(head) || installTypesLineRE.Match(head) {
+			mypyInstalls, mypyAt[path] = true, true
+		}
 		return classify(path, head)
 	}
+	var unreadPaths []string
 	for _, c := range buildtree.Candidates(root, match, veto.FullyRead) {
 		if !c.FullyRead {
 			unread = true
-			if unreadAt != nil && *unreadAt == "" {
-				*unreadAt = relSlash(root, c.Path)
-			}
+			unreadPaths = append(unreadPaths, relSlash(root, c.Path))
 		}
 	}
-	scriptWithheld = veto.Withheld() || mypyInstalls
-	if at := veto.WithheldAt(); unreadAt != nil && *unreadAt == "" && at != "" {
-		*unreadAt = relSlash(root, at)
+	if trace != nil && len(unreadPaths) > 0 {
+		trace.first = unreadPaths[0]
 	}
+	scriptWithheld = veto.Withheld() || mypyInstalls
+	if at := veto.WithheldAt(); trace != nil && trace.first == "" && at != "" {
+		trace.first = relSlash(root, at)
+	}
+	toolOrderWithheld := false
 	if len(order.tools) > 0 && !scriptWithheld {
 		if keep, ok := order.pins(installs); ok {
 			for n := range order.withheld(keep) {
 				tooling[n] = true
 			}
+			if trace != nil {
+				for _, r := range order.toolRuns {
+					trace.toolRuns = append(trace.toolRuns, relSlash(root, r.surface))
+				}
+				slices.Sort(trace.toolRuns)
+				trace.toolRuns = slices.Compact(trace.toolRuns)
+			}
 		} else {
-			scriptWithheld = true
-			if unreadAt != nil && *unreadAt == "" && len(order.toolRuns) > 0 {
-				*unreadAt = relSlash(root, order.toolRuns[0].surface)
+			scriptWithheld, toolOrderWithheld = true, true
+			if trace != nil && trace.first == "" && len(order.toolRuns) > 0 {
+				trace.first = relSlash(root, order.toolRuns[0].surface)
 			}
 		}
 	}
@@ -203,6 +230,27 @@ func scanSurfaces(root string, runs *[]scriptRun, unreadAt *string) (manifests [
 	}
 	for _, n := range seededDistributions {
 		tooling[n] = true
+	}
+	if trace != nil {
+		on := veto.WithheldOn()
+		for p := range mypyAt {
+			if p != "" {
+				on = append(on, relSlash(root, p))
+			}
+		}
+		if toolOrderWithheld {
+			for _, r := range order.toolRuns {
+				on = append(on, relSlash(root, r.surface))
+			}
+		}
+		slices.Sort(on)
+		trace.withheldOn = slices.Compact(on)
+		for _, p := range unreadPaths {
+			if !slices.Contains(trace.withheldOn, p) {
+				trace.unread = append(trace.unread, p)
+			}
+		}
+		slices.Sort(trace.unread)
 	}
 	return manifests, unread || scriptWithheld, scriptWithheld, installs, poetry, tooling, veto.Unrecognised(), veto.Inactive(), configNamed
 }

@@ -29,6 +29,7 @@ import (
 type noManifestStub struct {
 	plugin.StubPlugin
 	complete bool
+	cause    string
 }
 
 func (noManifestStub) Language() string { return "js" }
@@ -43,8 +44,10 @@ func (s noManifestStub) ResolveDependencyVersions(_ context.Context, req plugin.
 			},
 		}, nil
 	}
+	part := plugin.Partial(plugin.PartialReasonNoManifest)
+	part.Cause = s.cause
 	return plugin.DependencyVersionResult{
-		Partiality: plugin.Partial(plugin.PartialReasonNoManifest),
+		Partiality: part,
 		Found:      true,
 		Match: plugin.ResolvedDependency{
 			Coordinate: req.Coordinate, Resolved: false, Source: "npm",
@@ -56,12 +59,19 @@ type inventoryFields struct {
 	Language        string   `json:"language"`
 	ResolvedVersion string   `json:"resolved_version"`
 	PartialityFlags []string `json:"partiality_flags"`
+	PartialityCause string   `json:"partiality_cause"`
 }
 
 // runInventory drives advisory_intake + codebase_inventory against the JS repro tree
 // (present only so the language detector sees a real JS build dir) and returns the
 // store plus the decoded inventory artifact.
 func runInventory(t *testing.T, complete bool) (*artifact.MemStore, string, inventoryFields) {
+	t.Helper()
+	return runInventoryWith(t, noManifestStub{complete: complete})
+}
+
+// runInventoryWith is runInventory with the resolver stub given.
+func runInventoryWith(t *testing.T, stub noManifestStub) (*artifact.MemStore, string, inventoryFields) {
 	t.Helper()
 	store := artifact.NewMemStore()
 	c := &assessment.Assessment{ID: "case-inv-partiality", Request: assessment.Request{
@@ -78,7 +88,7 @@ func runInventory(t *testing.T, complete bool) (*artifact.MemStore, string, inve
 	if err := (advisoryIntake{}).Run(context.Background(), c, store); err != nil {
 		t.Fatalf("advisory_intake: %v", err)
 	}
-	if err := (codebaseInventory{plugin: noManifestStub{complete: complete}}).Run(context.Background(), c, store); err != nil {
+	if err := (codebaseInventory{plugin: stub}).Run(context.Background(), c, store); err != nil {
 		t.Fatalf("codebase_inventory: %v", err)
 	}
 
@@ -108,6 +118,16 @@ func TestInventory_DeclaredPartial_PersistsReasonCode(t *testing.T) {
 	// Disclosure only: the version axis still FAILS OPEN, exactly as before.
 	if res := runDisqual(t, store, caseID); res.Disqualified {
 		t.Fatalf("an unresolved version must fail open (proceed), got disqualified: %+v", res)
+	}
+}
+
+// The resolver's cause for a partial resolve rides on the inventory beside its reason codes, for
+// the report's note on them.
+func TestInventory_DeclaredPartial_PersistsCause(t *testing.T) {
+	const cause = "svc/bun.lock was not read in full"
+	_, _, inv := runInventoryWith(t, noManifestStub{cause: cause})
+	if inv.PartialityCause != cause {
+		t.Fatalf("partiality_cause = %q, want %q", inv.PartialityCause, cause)
 	}
 }
 

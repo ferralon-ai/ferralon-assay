@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ferralon-ai/ferralon-assay/internal/plugin/buildtree"
@@ -26,15 +28,29 @@ import (
 // deno, a pnpmfile, a copy under .yarn or .pnpm-store, a lock in a directory lockFiles skips)
 // vetoes by default instead of being listed one name at a time.
 
-// unreadSurfaces reports whether any install surface under root goes unread, and whether a
-// script surface may install a package no lock or manifest read here names
-// (scriptsurface.Veto.Withheld), and where a file the rule does not read as a surface runs an
-// installer something in the build may run (scriptsurface.Veto.Unrecognised), or "", and where
-// one runs an installer nothing in the build invokes (scriptsurface.Veto.Inactive); locks maps each path lockFiles(root)
-// returned to what parseLockfile read from it. lockAssumed is set when nothing withholds and an
-// install the build runs was allowed under lockAssumption, buildAssumed when one was allowed
-// under buildOutputAssumption.
-func unreadSurfaces(root string, locks map[string]lockInfo) (unread, scriptWithheld bool, unrecognised string, inactive []scriptsurface.Site, lockAssumed, buildAssumed bool) {
+// installSurfaceFacts is what the install-surface walk establishes for a build. Unread is set
+// when any install surface under the root goes unread, or ScriptWithheld is: a script surface
+// may install a package no lock or manifest read here names (scriptsurface.Veto.Withheld).
+// Unrecognised is where a file the rule does not read as a surface runs an installer something
+// in the build may run (scriptsurface.Veto.Unrecognised), or "". Inactive is where one runs an
+// installer nothing in the build invokes (scriptsurface.Veto.Inactive). LockAssumed is set when
+// nothing withholds and an install the build runs was allowed under lockAssumption,
+// BuildAssumed when one was allowed under buildOutputAssumption. UnreadAt and WithheldOn name,
+// relative to the root, the surfaces left unread other than by the rule and those the rule
+// withheld on.
+type installSurfaceFacts struct {
+	Unread, ScriptWithheld bool
+	Unrecognised           string
+	Inactive               []scriptsurface.Site
+	LockAssumed            bool
+	BuildAssumed           bool
+	UnreadAt               []string `json:",omitempty"`
+	WithheldOn             []string `json:",omitempty"`
+}
+
+// unreadSurfaces walks the install surfaces under root. locks maps each path lockFiles(root)
+// returned to what parseLockfile read from it.
+func unreadSurfaces(root string, locks map[string]lockInfo) installSurfaceFacts {
 	read := make(map[string]bool, len(locks))
 	for l := range locks {
 		read[l] = true
@@ -45,38 +61,44 @@ func unreadSurfaces(root string, locks map[string]lockInfo) (unread, scriptWithh
 		}
 	}
 	var assumed, built bool
+	var f installSurfaceFacts
 	veto := scriptsurface.New(root, func(path string) bool { return read[path] }, scriptSpec(root, locks, &assumed, &built))
+	var unread []string
 	for _, c := range buildtree.Candidates(root, veto.Classify(npmInstallSurface), veto.FullyRead) {
 		if !c.FullyRead {
-			unread = true
+			f.Unread = true
+			if rel, err := filepath.Rel(root, c.Path); err == nil {
+				unread = append(unread, filepath.ToSlash(rel))
+			}
 		}
 	}
-	scriptWithheld = veto.Withheld()
-	held := !unread && !scriptWithheld
-	return unread || scriptWithheld, scriptWithheld, veto.Unrecognised(), veto.Inactive(), assumed && held, built && held
+	f.ScriptWithheld = veto.Withheld()
+	f.WithheldOn = veto.WithheldOn()
+	for _, p := range unread {
+		if !slices.Contains(f.WithheldOn, p) {
+			f.UnreadAt = append(f.UnreadAt, p)
+		}
+	}
+	slices.Sort(f.UnreadAt)
+	held := !f.Unread && !f.ScriptWithheld
+	f.Unread = f.Unread || f.ScriptWithheld
+	f.Unrecognised, f.Inactive = veto.Unrecognised(), veto.Inactive()
+	f.LockAssumed, f.BuildAssumed = assumed && held, built && held
+	return f
 }
 
 // installSurfaces is unreadSurfaces for the build at root, computed once per scan through the
 // run cache and shared by the versions op and the dependency layout. locks returns what
 // lockFiles(root) and parseLockfile read; it is called only when the cache holds no answer.
-func installSurfaces(ctx context.Context, root string, locks func() map[string]lockInfo) (unread, scriptWithheld bool, unrecognised string, inactive []scriptsurface.Site, lockAssumed, buildAssumed bool) {
-	type answer struct {
-		Unread, ScriptWithheld bool
-		Unrecognised           string
-		Inactive               []scriptsurface.Site
-		LockAssumed            bool
-		BuildAssumed           bool
-	}
+func installSurfaces(ctx context.Context, root string, locks func() map[string]lockInfo) installSurfaceFacts {
 	b, err := runCached(ctx, "installsurfaces", []string{root}, func() ([]byte, error) {
-		var a answer
-		a.Unread, a.ScriptWithheld, a.Unrecognised, a.Inactive, a.LockAssumed, a.BuildAssumed = unreadSurfaces(root, locks())
-		return json.Marshal(a)
+		return json.Marshal(unreadSurfaces(root, locks()))
 	})
-	var a answer
-	if err != nil || json.Unmarshal(b, &a) != nil {
+	var f installSurfaceFacts
+	if err != nil || json.Unmarshal(b, &f) != nil {
 		return unreadSurfaces(root, locks())
 	}
-	return a.Unread, a.ScriptWithheld, a.Unrecognised, a.Inactive, a.LockAssumed, a.BuildAssumed
+	return f
 }
 
 // parsedLocks reads every lockfile lockFiles finds under root, keyed by path.
@@ -426,4 +448,69 @@ func installedCopies(root string) (copies []plugin.ResolvedDependency, ok bool) 
 		return nil
 	})
 	return copies, ok
+}
+
+// surfaceListMax bounds how many surfaces a cause names before it counts the rest.
+const surfaceListMax = 5
+
+// surfaceCause names, for the tool_failure an install surface causes, the surfaces left unread
+// and those the script-install rule withheld on. It carries paths and fixed text only, no words
+// of the files'. withheld without a named surface is a withhold on the build's commands as a
+// whole (a command that rewrites a file another reads, a live sample hook, an overridden make
+// variable).
+func surfaceCause(unreadAt, withheldOn []string, withheld bool) string {
+	var cause string
+	switch {
+	case len(withheldOn) > 0:
+		cause = "install commands at " + surfaceList(withheldOn) + " may install a package no lockfile read here names"
+	case withheld:
+		cause = "an install command in the build may install a package no lockfile read here names"
+	}
+	switch len(unreadAt) {
+	case 0:
+	case 1:
+		cause = joinCause(cause, unreadAt[0]+" was not read in full")
+	default:
+		cause = joinCause(cause, surfaceList(unreadAt)+" were not read in full")
+	}
+	return cause
+}
+
+// strictCause is the cause strict mode adds when it withholds an answer that would rest on an
+// assumption about an install command: that one the build runs installs only what the lockfile
+// or the build's own output names (assumed), or that those at inactive are not active.
+func strictCause(assumed bool, inactive []scriptsurface.Site) string {
+	var cause string
+	if assumed {
+		cause = "strict mode withholds an answer that assumes what an install command installs"
+	}
+	var at []string
+	for _, s := range inactive {
+		if !slices.Contains(at, s.Path) {
+			at = append(at, s.Path)
+		}
+	}
+	if len(at) > 0 {
+		cause = joinCause(cause, "strict mode withholds an answer that assumes the install commands at "+surfaceList(at)+" are not active")
+	}
+	return cause
+}
+
+// surfaceList renders paths for a cause, naming at most surfaceListMax.
+func surfaceList(paths []string) string {
+	if len(paths) <= surfaceListMax {
+		return strings.Join(paths, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(paths[:surfaceListMax], ", "), len(paths)-surfaceListMax)
+}
+
+// joinCause joins two parts of a cause, either of which may be empty.
+func joinCause(a, b string) string {
+	switch {
+	case a == "":
+		return b
+	case b == "":
+		return a
+	}
+	return a + "; " + b
 }

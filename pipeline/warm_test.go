@@ -143,6 +143,50 @@ func TestDependencyAcquisitionMixedCallers(t *testing.T) {
 	}
 }
 
+// TestDependencyAcquisitionCutOffByScanEnd pins that an acquisition its scan's end cut off is
+// cancelled for the callers that waited on it and not kept: a later scan reusing the option set
+// acquires the build again.
+func TestDependencyAcquisitionCutOffByScanEnd(t *testing.T) {
+	d := &dependencyAcquirer{cfg: DependencyAcquisition{Mode: DependencyCodeFetch, CacheDir: t.TempDir()}, byDir: map[string]*acquiredBuild{}}
+	p := &heldInventoryPlugin{release: make(chan struct{})}
+	build := t.TempDir()
+
+	run, endRun := context.WithCancel(context.Background())
+	scan := plugin.WithScanContext(run)
+	firstDone := make(chan DependencyAcquisitionResult, 1)
+	go func() { firstDone <- d.result(scan, build, build, p) }()
+	p.firstCall()
+	d.mu.Lock()
+	fill := d.byDir[build]
+	d.mu.Unlock()
+	endRun()
+	if res := <-firstDone; !res.InventoryCancelled || res.Fallback == nil {
+		t.Fatalf("caller of the cut-off acquisition: %+v, want a cancelled inventory and a fallback", res)
+	}
+	<-fill.done
+	if !fill.res.InventoryCancelled {
+		t.Fatalf("cut-off acquisition: %+v, want a cancelled inventory", fill.res)
+	}
+
+	close(p.release)
+	got := make(chan DependencyAcquisitionResult, 1)
+	go func() { got <- d.result(plugin.WithScanContext(context.Background()), build, build, p) }()
+	select {
+	case res := <-got:
+		if res.InventoryCancelled || len(res.InventoryPartial) != 0 || res.Fallback != nil {
+			t.Errorf("next scan: %+v, want the whole acquisition", res)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the next scan blocked on the cut-off acquisition")
+	}
+	p.mu.Lock()
+	n := len(p.ctxs)
+	p.mu.Unlock()
+	if n != 2 {
+		t.Errorf("inventory resolved %d times, want 2", n)
+	}
+}
+
 // TestWarmGoRunCacheSkips pins when the warm leaves the plugin alone, and whether a later advisory
 // of the scan may still warm.
 func TestWarmGoRunCacheSkips(t *testing.T) {

@@ -85,7 +85,8 @@ type DependencyAcquisition struct {
 
 // WithDependencyAcquisition adds dependency_acquisition between codebase_inventory and
 // reachability for a JS build. The cache is filled once per build directory and shared by every
-// advisory the option set assesses.
+// advisory the option set assesses, except one its scan's end cut off, which the next scan
+// acquires again.
 func WithDependencyAcquisition(cfg DependencyAcquisition) AssessOption {
 	run := &dependencyAcquirer{cfg: cfg, byDir: map[string]*acquiredBuild{}}
 	return func(c *AssessConfig) { c.DependencyAcquisition = run }
@@ -285,6 +286,15 @@ func (d *dependencyAcquirer) result(ctx context.Context, buildDir, checkoutRoot 
 		b.res.Fallback = fallbackCause(b.res)
 		if d.cfg.Observe != nil {
 			d.cfg.Observe(b.res)
+		}
+		// A fill cut off by its scan's end is kept only for the callers already waiting on it: a
+		// later scan reusing the option set acquires the build again.
+		if ctx.Err() != nil && plugin.HasScanContext(ctx) {
+			d.mu.Lock()
+			if d.byDir[buildDir] == b {
+				delete(d.byDir, buildDir)
+			}
+			d.mu.Unlock()
 		}
 	}
 	// Under a scan's context every advisory of the scan reads this one result, so it is acquired

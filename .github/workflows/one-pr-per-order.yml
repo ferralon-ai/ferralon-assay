@@ -1,0 +1,30 @@
+name: one-pr-per-order
+
+# Fails a pull request when another open pull request already carries the same order id
+# (ASY-123, eric-req-…) in its branch, title or body. See docs/peer-pr-checklist.md.
+
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize]
+
+concurrency:
+  group: one-pr-per-order-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read        # checkout of the guard script only
+  pull-requests: read
+
+jobs:
+  one-pr-per-order:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check for a duplicate order PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: scripts/pr-order-guard.sh

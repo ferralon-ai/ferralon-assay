@@ -205,8 +205,10 @@ jobs:
     steps:
       # The artifact listing lags an upload by a few seconds, so the last fixture to finish can be missing
       # from a listing taken right after its job ends. Wait until every planned fixture's floor-obs
-      # artifact is listed before downloading; after the bounded wait, fail naming the missing ones rather
-      # than summarize a short set.
+      # artifact is listed before downloading. An artifact still missing after the bounded wait is warned
+      # about by name and the step still succeeds, so Summarize runs and reports that fixture as "no
+      # observation" and the run as incomplete (exit 2): failing here would skip the whole summary and
+      # exit 1, the code Summarize keeps for a regression.
       - name: Wait for every fixture's observation
         id: wait
         env:
@@ -225,15 +227,18 @@ jobs:
             found=$(( planned - $(grep -c . <<< "$missing" || true) ))
             [ -z "$missing" ] && break
             if (( SECONDS >= deadline )); then
-              echo "::error title=Floor run::After ${WAIT_SECONDS}s only $found of $planned floor-obs artifacts are listed for this run; missing: $(tr '\n' ' ' <<< "$missing")"
-              exit 1
+              echo "::warning title=Floor run::After ${WAIT_SECONDS}s only $found of $planned floor-obs artifacts are listed for this run; missing: $(paste -sd ' ' - <<< "$missing"). The summary reports them as no observation."
+              break
             fi
-            echo "$found of $planned floor-obs artifacts listed; waiting for: $(tr '\n' ' ' <<< "$missing")"
+            echo "$found of $planned floor-obs artifacts listed; waiting for: $(paste -sd ' ' - <<< "$missing")"
             sleep 10
           done
           echo "$found of $planned floor-obs artifacts listed."
-          echo "found=$found" >> "$GITHUB_OUTPUT"
-          echo "planned=$planned" >> "$GITHUB_OUTPUT"
+          {
+            echo "found=$found"
+            echo "planned=$planned"
+            echo "missing=$(paste -sd ' ' - <<< "$missing")"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: actions/download-artifact@v7
         with:

@@ -388,3 +388,96 @@ func TestFloorWorkflowSummaryLoneArtifact(t *testing.T) {
 		t.Errorf("exit %d, want 0\n%s", code, out)
 	}
 }
+
+// TestFloorWorkflowWait runs the summary job's wait step against a stub gh that lists the run's
+// artifacts, then feeds its outputs to Summarize. An artifact still missing at the deadline must not
+// fail the step: Summarize has to run and report that fixture as no observation, incomplete (2).
+func TestFloorWorkflowWait(t *testing.T) {
+	needTools(t, "bash", "jq", "comm", "paste")
+	wait := stepRun(t, "summary", "expected-artifacts.txt")
+	summarize := stepRun(t, "summary", "GITHUB_STEP_SUMMARY")
+	planned := []string{"a", "b", "c"}
+	tests := []struct {
+		name        string
+		listed      []string
+		wantOutputs string
+		wantSummary int
+		wantRow     string
+	}{
+		{"all listed", []string{"a", "b", "c"}, "found=3\nplanned=3\nmissing=\n", 0, "floor-obs artifacts: 3 of 3 fixtures"},
+		{"one missing at the deadline", []string{"a", "c"}, "found=2\nplanned=3\nmissing=floor-obs-b\n", 2, "| b | no observation |"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			if err := os.MkdirAll(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// What the step's --jq filter prints: one artifact name a line.
+			var listing strings.Builder
+			for _, n := range tc.listed {
+				listing.WriteString("floor-obs-" + n + "\n")
+			}
+			if err := os.WriteFile(filepath.Join(dir, "listing.txt"), []byte(listing.String()), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\ncat \"$GH_LISTING\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			var inc []ListEntry
+			for _, n := range planned {
+				inc = append(inc, ListEntry{Name: n})
+			}
+			matrix, err := json.Marshal(map[string][]ListEntry{"include": inc})
+			if err != nil {
+				t.Fatal(err)
+			}
+			outputs := filepath.Join(dir, "outputs.txt")
+			code, out := runScript(t, dir, wait,
+				"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "GH_LISTING="+filepath.Join(dir, "listing.txt"),
+				"MATRIX="+string(matrix), "WAIT_SECONDS=0", "GITHUB_OUTPUT="+outputs,
+				"GITHUB_REPOSITORY=o/r", "GITHUB_RUN_ID=1")
+			if code != 0 {
+				t.Fatalf("wait step exit %d, want 0\n%s", code, out)
+			}
+			got, _ := os.ReadFile(outputs)
+			if string(got) != tc.wantOutputs {
+				t.Errorf("wait step outputs %q, want %q", got, tc.wantOutputs)
+			}
+			if tc.wantSummary != 0 && !strings.Contains(out, "::warning title=Floor run::") {
+				t.Errorf("the wait step does not warn about the missing artifact:\n%s", out)
+			}
+
+			// Each listed fixture's observation, as download-artifact leaves it.
+			for _, n := range tc.listed {
+				d := filepath.Join(dir, "floor-observations", "floor-obs-"+n)
+				if err := os.MkdirAll(d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				data, err := json.Marshal(RunSummary{Schema: "x", Fixtures: []FixtureSummary{{Fixture: n, Outcome: OutcomePass, Counts: Counts{Met: 1}}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(d, "summary.json"), data, 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			vals := map[string]string{}
+			for _, line := range strings.Split(strings.TrimSpace(string(got)), "\n") {
+				k, v, _ := strings.Cut(line, "=")
+				vals[k] = v
+			}
+			md := filepath.Join(dir, "step.md")
+			code, out = runScript(t, dir, summarize, "MATRIX="+string(matrix), "GITHUB_STEP_SUMMARY="+md,
+				"OBS_FOUND="+vals["found"], "OBS_PLANNED="+vals["planned"])
+			if code != tc.wantSummary {
+				t.Errorf("Summarize exit %d, want %d\n%s", code, tc.wantSummary, out)
+			}
+			summary, _ := os.ReadFile(md)
+			if !strings.Contains(string(summary), tc.wantRow) {
+				t.Errorf("the summary lacks %q:\n%s", tc.wantRow, summary)
+			}
+		})
+	}
+}

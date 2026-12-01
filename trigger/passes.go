@@ -21,21 +21,46 @@ import (
 // disqualified, where one serial pass would have lost every advisory behind the one it stopped in.
 // The first pass never delays the second: advisory i's analysis starts no later than a serial pass
 // would start it, because the first pass has done only the settle stages of advisories 0..i by then
-// and they are all that precede it serially. A scan that stops at any time T has therefore settled or
-// analysed every advisory a serial pass had finished by T, up to the contention the two goroutines
-// put on the machine. Each stage still runs once per advisory, in the order assess runs them, so a
-// scan that never stops builds the Report assess builds.
+// and they are all that precede it serially. A scan that stops at any time T has therefore settled
+// every advisory the first pass reached by T, and analysed every advisory a serial pass had finished
+// by T, up to the contention the goroutines put on the machine and the wait for the warm below. Each
+// stage still runs once per advisory, in the order assess runs them, so a scan that never stops
+// builds the Report assess builds.
 //
-// The two goroutines share the checkout's reads and the plugin: plugin.Memoize, InventoryMemo and
-// the nested-module memo are guarded by mutexes, and every other input is read-only. The first pass
-// never reports to a timing hook; assess does, so the hooks stay single-goroutine.
+// The one wait the second pass takes is for the scan's warm of the Go run cache
+// (pipeline.WarmGoRunCache). The first pass hands it each advisory it does not settle, and the warm
+// runs on a goroutine of its own, under the scan's context, from the first of them until one is an
+// advisory it warms for. The analysis of that advisory and of every advisory after it waits until
+// the warm finishes or the scan stops; the first pass keeps settling meanwhile, so a scan that stops
+// during the warm keeps every advisory the first pass disqualified by then.
+//
+// The goroutines share the checkout's reads and the plugin: plugin.Memoize, InventoryMemo and the
+// nested-module memo are guarded by mutexes, and every other input is read-only. Neither the first
+// pass nor the warm reports to a timing hook; assess and close do, so the hooks stay
+// single-goroutine.
 type advisoryPasses struct {
 	analysis context.Context
 	analyze  []pipeline.Stage
 	staged   []*stagedAssessment
 	cancel   context.CancelFunc
 	done     chan struct{}
+	warm     *scanWarm
 }
+
+// scanWarm is the warm of the scan's Go run cache. ran and elapsed are written before done is
+// closed; reported is read and written only on the goroutine that calls assess and close.
+type scanWarm struct {
+	// candidates are the advisories the first pass did not settle, in order.
+	candidates chan int
+	done       chan struct{}
+	// ran is whether the plugin was asked to warm, and elapsed how long that took.
+	ran      bool
+	elapsed  time.Duration
+	reported bool
+}
+
+// warmGoRunCache is pipeline.WarmGoRunCache, replaced in tests.
+var warmGoRunCache = pipeline.WarmGoRunCache
 
 // stagedAssessment is one advisory between the passes. Its fields are written by the first pass
 // before ready is closed and read by assess after.
@@ -52,6 +77,8 @@ type stagedAssessment struct {
 	// stopped is whether the scan stopped before or during the first pass.
 	stopped bool
 	err     error
+	// warmed is closed once the scan's warm no longer holds back this advisory's analysis.
+	warmed chan struct{}
 }
 
 // passesDoneKey carries a function the first pass calls when it has finished with every advisory.
@@ -76,29 +103,21 @@ func newAdvisoryPasses(analysis context.Context, reqs []assessment.Request, opts
 	p := &advisoryPasses{
 		analysis: analysis, analyze: analyze, staged: make([]*stagedAssessment, len(reqs)),
 		cancel: cancel, done: make(chan struct{}),
+		warm: &scanWarm{candidates: make(chan int, len(reqs)), done: make(chan struct{})},
 	}
 	items := make([]*stagedAssessment, len(reqs))
 	for i, req := range reqs {
-		items[i] = &stagedAssessment{ready: make(chan struct{}), vuln: req.Vulnerability}
+		items[i] = &stagedAssessment{ready: make(chan struct{}), warmed: make(chan struct{}), vuln: req.Vulnerability}
 		p.staged[i] = items[i]
 	}
+	go p.runWarm(first, items, reqs, opts)
 	go func() {
 		defer close(p.done)
-		warmed := false
+		defer close(p.warm.candidates)
 		for i, req := range reqs {
 			settleWithin(first, req, settle, items[i])
-			// The work the scan's Go advisories share is done once, under the scan's context so no
-			// advisory's time limit cuts it short, before the first advisory that reads it is
-			// analysed. It reads that advisory's settled build.
-			if s := items[i]; !warmed && !s.stopped && s.err == nil && !s.settled {
-				start := time.Now()
-				out := pipeline.WarmGoRunCache(first, s.store, s.id, req, reqs[i+1:], opts...)
-				if warmed = out.Done; warmed {
-					log.Printf("trigger: warm_run_cache: %s (%s)", out.Detail, time.Since(start).Round(time.Millisecond))
-				}
-				if out.Ran {
-					observePhase(analysis, "warm", start)
-				}
+			if s := items[i]; !s.stopped && s.err == nil && !s.settled {
+				p.warm.candidates <- i
 			}
 			close(items[i].ready)
 		}
@@ -109,10 +128,57 @@ func newAdvisoryPasses(analysis context.Context, reqs []assessment.Request, opts
 	return p
 }
 
-// close stops the first pass and waits for it.
+// runWarm warms the Go run cache the scan's advisories share, once, under the scan's context so no
+// advisory's time limit cuts it short. Each candidate is tried in turn until the warm is done with
+// one (pipeline.WarmOutcome.Done); it reads that advisory's settled build. Every advisory up to the
+// one being tried waits for it, and all of them are released when the warm is done or the first pass
+// has no more candidates.
+func (p *advisoryPasses) runWarm(ctx context.Context, items []*stagedAssessment, reqs []assessment.Request, opts []pipeline.AssessOption) {
+	w := p.warm
+	defer close(w.done)
+	next := 0
+	release := func(upTo int) {
+		for ; next < upTo; next++ {
+			close(items[next].warmed)
+		}
+	}
+	defer func() { release(len(items)) }()
+	for i := range w.candidates {
+		if ctx.Err() != nil {
+			return
+		}
+		start := time.Now()
+		out := warmGoRunCache(ctx, items[i].store, items[i].id, reqs[i], reqs[i+1:], opts...)
+		if out.Ran {
+			w.ran, w.elapsed = true, time.Since(start)
+		}
+		if out.Done {
+			log.Printf("trigger: warm_run_cache: %s (%s)", out.Detail, time.Since(start).Round(time.Millisecond))
+			return
+		}
+		release(i + 1)
+	}
+}
+
+// reportWarm reports the warm's duration to the timing hook once, after it finished.
+func (p *advisoryPasses) reportWarm() {
+	select {
+	case <-p.warm.done:
+	default:
+		return
+	}
+	if p.warm.ran && !p.warm.reported {
+		p.warm.reported = true
+		observeDuration(p.analysis, "warm", p.warm.elapsed)
+	}
+}
+
+// close stops the first pass and the warm and waits for them.
 func (p *advisoryPasses) close() {
 	p.cancel()
 	<-p.done
+	<-p.warm.done
+	p.reportWarm()
 }
 
 // settleWithin runs the first pass for one advisory into s. A stopped scan discards the result as
@@ -161,7 +227,8 @@ func (p *advisoryPasses) settledStore(i int) (artifact.Store, string) {
 //
 // An advisory the first pass disqualified keeps its result when the scan has since stopped: nothing
 // the later stages would add is read, and the stop cannot have touched work that finished before it.
-// Every other advisory the scan stopped before finishing is stopped.
+// Every other advisory the scan stopped before finishing is stopped, one stopped while its analysis
+// waited for the scan's warm included.
 //
 // The analysis runs under the per-advisory time limit analysis carries (WithAdvisoryTimeLimit). An
 // advisory not disqualified whose analysis runs past it returns a cappedError, its result discarded
@@ -180,6 +247,13 @@ func (p *advisoryPasses) assess(i int) (artifact.Store, string, bool, error) {
 		}
 		return nil, "", false, s.err
 	}
+	if !s.settled {
+		select {
+		case <-s.warmed:
+		case <-p.analysis.Done():
+		}
+	}
+	p.reportWarm()
 	if p.analysis.Err() != nil {
 		if !s.settled {
 			return nil, "", true, nil

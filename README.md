@@ -274,8 +274,8 @@ advisory runs first are not under it, and each sibling major-version instance is
 limit of its own. In a Go build, the analysis the scan's Go advisories share (the govulncheck run,
 the call graphs and the left-out engine) is prepared once for the scanned build, under
 `scan-timeout`, before the first Go advisory's analysis. Shared work it does not prepare (another
-build directory, a sibling instance, or a preparation that failed) is done under the limit of the
-advisory that needs it.
+build directory, a sibling instance, or a preparation that was skipped or failed) is done under the
+limit of the advisory that needs it.
 
 ## Advisory corpus
 

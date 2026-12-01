@@ -348,9 +348,10 @@ inputs:
       limit of its own. In a Go build, the analysis the scan's Go advisories share is prepared once
       for the scanned build, under scan-timeout, before the first Go advisory's analysis; shared
       work it does not prepare (another build directory, a sibling instance, or a preparation that
-      failed) is done under the limit of the advisory that needs it. An advisory that runs past the
-      limit is stopped and reported undetermined (advisory_time_limit) with the limit named, never
-      as safe; the scan goes on to the next advisory, and a later cve-watch run assesses it again.
+      was skipped or failed) is done under the limit of the advisory that needs it. An advisory that
+      runs past the limit is stopped and reported undetermined (advisory_time_limit) with the limit
+      named, never as safe; the scan goes on to the next advisory, and a later cve-watch run
+      assesses it again.
       Empty, the default, is a third of scan-timeout (5m at the 15m default; no limit when
       scan-timeout is 0); 0 sets no limit.
       VERSION REQUIREMENT: a scanner release that reads ASSAY_ADVISORY_TIMEOUT; one that predates it

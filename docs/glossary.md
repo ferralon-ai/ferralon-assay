@@ -753,7 +753,7 @@ it assesses; a baseline, after the rest of the advisory's band. The matching sta
 runs first are not under it, and each sibling major-version instance gets a limit of its own. In a Go build, the analysis the scan's
 Go advisories share is prepared once for the scanned build, under `scan-timeout`, before the first Go
 advisory's analysis; shared work it does not prepare (another build directory, a sibling instance, or
-a preparation that failed) is done under the limit of the advisory that needs it. *Source:* `README.md`, `action.yml`. *See also:*
+a preparation that was skipped or failed) is done under the limit of the advisory that needs it. *Source:* `README.md`, `action.yml`. *See also:*
 [scan-timeout](#scan-timeout).
 
 <a id="scanner-version"></a>**`scanner-version` / `scanner-sha256`** — `scanner-version` names the

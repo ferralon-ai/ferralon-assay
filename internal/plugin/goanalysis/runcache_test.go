@@ -114,6 +114,7 @@ func TestRunGovulncheckSlicesCachedStream(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			want.stream = []byte(stream)
 			if !reflect.DeepEqual(got, want) || len(got.findings) != tt.wantLen {
 				t.Errorf("findings = %+v, want %+v (len %d)", got, want, tt.wantLen)
 			}

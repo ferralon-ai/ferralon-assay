@@ -150,6 +150,16 @@ func dispatch(ctx context.Context, req plugin.Request) (plugin.Response, error) 
 		}
 		return plugin.Response{Taint: &res}, nil
 
+	case plugin.OpWarmRunCache:
+		if req.WarmRunCache == nil {
+			return plugin.Response{}, fmt.Errorf("%s: missing warm_run_cache request", req.Op)
+		}
+		res, err := goanalysis.WarmRunCache(ctx, *req.WarmRunCache)
+		if err != nil {
+			return plugin.Response{}, err
+		}
+		return plugin.Response{WarmRunCache: &res}, nil
+
 	case plugin.OpGenerateHarness:
 		if req.GenerateHarness == nil {
 			return plugin.Response{}, fmt.Errorf("%s: missing generate_harness request", req.Op)

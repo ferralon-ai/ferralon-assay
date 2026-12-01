@@ -1,8 +1,10 @@
 package goanalysis
 
 import (
+	"fmt"
 	"go/types"
 	"maps"
+	"os"
 	"slices"
 
 	"golang.org/x/tools/go/ssa"
@@ -16,16 +18,12 @@ import (
 // A template's Execute does both: its text names methods and FuncMap functions.
 var (
 	reflectMethodCallees = map[string]bool{
-		"(reflect.Value).Method":                    true,
-		"(reflect.Value).MethodByName":              true,
-		"(*reflect.rtype).Method":                   true,
-		"(*reflect.rtype).MethodByName":             true,
-		"(reflect.Type).Method":                     true,
-		"(reflect.Type).MethodByName":               true,
-		"(*text/template.Template).Execute":         true,
-		"(*text/template.Template).ExecuteTemplate": true,
-		"(*html/template.Template).Execute":         true,
-		"(*html/template.Template).ExecuteTemplate": true,
+		"(reflect.Value).Method":        true,
+		"(reflect.Value).MethodByName":  true,
+		"(*reflect.rtype).Method":       true,
+		"(*reflect.rtype).MethodByName": true,
+		"(reflect.Type).Method":         true,
+		"(reflect.Type).MethodByName":   true,
 	}
 	reflectCallCallees = map[string]bool{
 		"(reflect.Value).Call":                      true,
@@ -183,7 +181,7 @@ func (f *reflectFixpoint) scan(fn *ssa.Function) {
 			f.reasons[r] = true
 		}
 		if reflectMethodCallees[name] {
-			f.openMethodGate()
+			f.openMethodGate(fn, name)
 		}
 		if reflectCallCallees[name] {
 			f.openCallGate()
@@ -206,7 +204,7 @@ func (f *reflectFixpoint) scan(fn *ssa.Function) {
 				switch {
 				case c.IsInvoke():
 					if reflectMethodCallees[c.Method.FullName()] {
-						f.openMethodGate()
+						f.openMethodGate(fn, "invoke "+c.Method.FullName())
 					}
 					f.addInvoke(c.Method)
 				case c.StaticCallee() != nil:
@@ -245,7 +243,16 @@ func (f *reflectFixpoint) addFinalizer(v ssa.Value) {
 	f.openCallGate()
 }
 
-func (f *reflectFixpoint) openMethodGate() {
+// PROBE892 (throwaway, unsound): the template packages' own reflect method calls are ignored, and
+// every opener is logged.
+func (f *reflectFixpoint) openMethodGate(fn *ssa.Function, why string) {
+	if pkg := fn.Pkg; pkg != nil {
+		if p := pkg.Pkg.Path(); p == "text/template" || p == "html/template" {
+			probe892log("PROBE892 shut %s via %s\n", fn, why)
+			return
+		}
+	}
+	probe892log("PROBE892 opener %s via %s (open=%v)\n", fn, why, f.methodGate)
 	if !f.methodGate {
 		f.methodGate = true
 		for _, m := range f.exported {
@@ -529,4 +536,12 @@ func inRefutedModule(pkg, module string) bool {
 // reflection's calls are bounded per advisory instead (withholdForReflectReach).
 func declaredRunWide(reason string) bool {
 	return reason != plugin.PartialReasonReflectiveCall
+}
+
+func probe892log(format string, a ...any) {
+	fmt.Fprintf(os.Stderr, format, a...)
+	if w, err := os.OpenFile("/out/p892-openers.log", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+		fmt.Fprintf(w, format, a...)
+		w.Close()
+	}
 }

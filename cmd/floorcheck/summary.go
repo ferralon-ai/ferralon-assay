@@ -305,6 +305,9 @@ func plainFailure(f Failure) string {
 	case KindTruncated:
 		return "the scan ran out of time"
 	case KindCapped:
+		if len(f.Findings) == 0 {
+			return "advisories ran out of their per-advisory time"
+		}
 		return fmt.Sprintf("%d advisories ran out of their per-advisory time (%s)", len(f.Findings), firstOf(f.Findings))
 	case KindLedger:
 		return "showcase rows differ from the ledger"

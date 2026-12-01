@@ -95,6 +95,8 @@ func TestEvaluate(t *testing.T) {
 		unverifiable []string
 		reasons      []ReasonCount
 		truncated    bool
+		// detail and plain, when set, are the first failure's detail and its plain-words form.
+		detail, plain string
 	}{
 		{name: "grounded not_exploitable passes", sr: withReport(ok(), reportJSON(neGrounded, "")), pass: true},
 		{name: "ungrounded not_exploitable is a malformed report", sr: withReport(ok(), reportJSON(neGrounded+","+neUngrounded, "")),
@@ -111,9 +113,13 @@ func TestEvaluate(t *testing.T) {
 		{name: "a truncated scan fails", sr: withReport(ok(), reportJSON(neGrounded+","+cutShort, cutShortNote)),
 			kinds: []string{KindTruncated}, truncated: true, reasons: []ReasonCount{{"scan_cut_short", 1}}},
 		{name: "a capped advisory fails", sr: withReport(ok(), reportJSON(neGrounded+","+capped, cappedNote)),
-			kinds: []string{KindCapped}, findings: []string{"GO-12"}, reasons: []ReasonCount{{"advisory_time_limit", 1}}},
+			kinds: []string{KindCapped}, findings: []string{"GO-12"}, reasons: []ReasonCount{{"advisory_time_limit", 1}},
+			detail: "1 advisories ran past the per-advisory time limit and have no verdict",
+			plain:  "1 advisories ran out of their per-advisory time (GO-12)"},
 		{name: "a capped note with no capped row still fails", sr: withReport(ok(), reportJSON(neGrounded, cappedNote)),
-			kinds: []string{KindCapped}},
+			kinds:  []string{KindCapped},
+			detail: "the report notes advisories that ran past the per-advisory time limit, but no row names one",
+			plain:  "advisories ran out of their per-advisory time"},
 		{name: "malformed JSON", sr: withReport(ok(), `{"schema_version":`), kinds: []string{KindMalformed}},
 		{name: "unknown schema version", sr: withReport(ok(), strings.Replace(reportJSON("", ""), "tegron.report.v3", "tegron.report.v9", 1)),
 			kinds: []string{KindMalformed}},
@@ -147,6 +153,12 @@ func TestEvaluate(t *testing.T) {
 			}
 			if res.ScanTruncated != tc.truncated {
 				t.Errorf("truncated = %v, want %v", res.ScanTruncated, tc.truncated)
+			}
+			if tc.detail != "" && res.Failures[0].Detail != tc.detail {
+				t.Errorf("detail = %q, want %q", res.Failures[0].Detail, tc.detail)
+			}
+			if tc.plain != "" && plainFailure(res.Failures[0]) != tc.plain {
+				t.Errorf("plain = %q, want %q", plainFailure(res.Failures[0]), tc.plain)
 			}
 		})
 	}

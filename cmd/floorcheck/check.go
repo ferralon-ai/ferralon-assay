@@ -321,11 +321,11 @@ func cappedFailure(r report.Report) (Failure, bool) {
 	if len(capped) == 0 && !noted {
 		return Failure{}, false
 	}
-	return Failure{
-		Kind:     KindCapped,
-		Detail:   fmt.Sprintf("%d advisories ran past the per-advisory time limit and have no verdict", len(capped)),
-		Findings: capped,
-	}, true
+	detail := fmt.Sprintf("%d advisories ran past the per-advisory time limit and have no verdict", len(capped))
+	if len(capped) == 0 {
+		detail = "the report notes advisories that ran past the per-advisory time limit, but no row names one"
+	}
+	return Failure{Kind: KindCapped, Detail: detail, Findings: capped}, true
 }
 
 // topReasonCounts returns the n most frequent reasons, most frequent first, ties by name.

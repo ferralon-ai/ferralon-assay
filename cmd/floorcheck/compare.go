@@ -281,6 +281,8 @@ func completeness(fx Fixture, obs observation) (report.Report, []Failure) {
 		switch {
 		case n.Reason == report.ReasonScanCutShort:
 			kind = KindTruncated
+		case n.Reason == report.ReasonAdvisoryTimeLimit:
+			kind = KindCapped
 		case n.Reason == plugin.PartialReasonToolFailure || strings.HasPrefix(n.Reason, plugin.PartialReasonToolFailure+":"):
 			kind = KindIncompleteScan
 		}

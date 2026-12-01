@@ -304,6 +304,8 @@ func plainFailure(f Failure) string {
 		return fmt.Sprintf("%d disqualified without valid grounds (%s)", len(f.Findings), firstOf(f.Findings))
 	case KindTruncated:
 		return "the scan ran out of time"
+	case KindCapped:
+		return fmt.Sprintf("%d advisories ran out of their per-advisory time (%s)", len(f.Findings), firstOf(f.Findings))
 	case KindLedger:
 		return "showcase rows differ from the ledger"
 	case KindNoResult:

@@ -34,6 +34,8 @@ const (
 	undetC       = `{"advisory":{"id":"GO-9","source":"osv"},"verdict":"undetermined","undetermined_reason":"package_version_unresolved","evidence":{}}`
 	cutShort     = `{"advisory":{"id":"GO-10","source":"osv"},"verdict":"undetermined","undetermined_reason":"scan_cut_short","evidence":{}}`
 	cutShortNote = `{"reason":"scan_cut_short","detail":"1 of 4 advisories were not assessed: the scan reached its 22m limit"}`
+	capped       = `{"advisory":{"id":"GO-12","source":"osv"},"verdict":"undetermined","undetermined_reason":"advisory_time_limit","evidence":{}}`
+	cappedNote   = `{"reason":"advisory_time_limit","detail":"5m0s per-advisory time limit this run"}`
 )
 
 func intp(i int) *int { return &i }
@@ -108,6 +110,10 @@ func TestEvaluate(t *testing.T) {
 			pass: true, reasons: []ReasonCount{{"advisory_symbol_absent", 2}, {"package_version_unresolved", 1}}},
 		{name: "a truncated scan fails", sr: withReport(ok(), reportJSON(neGrounded+","+cutShort, cutShortNote)),
 			kinds: []string{KindTruncated}, truncated: true, reasons: []ReasonCount{{"scan_cut_short", 1}}},
+		{name: "a capped advisory fails", sr: withReport(ok(), reportJSON(neGrounded+","+capped, cappedNote)),
+			kinds: []string{KindCapped}, findings: []string{"GO-12"}, reasons: []ReasonCount{{"advisory_time_limit", 1}}},
+		{name: "a capped note with no capped row still fails", sr: withReport(ok(), reportJSON(neGrounded, cappedNote)),
+			kinds: []string{KindCapped}},
 		{name: "malformed JSON", sr: withReport(ok(), `{"schema_version":`), kinds: []string{KindMalformed}},
 		{name: "unknown schema version", sr: withReport(ok(), strings.Replace(reportJSON("", ""), "tegron.report.v3", "tegron.report.v9", 1)),
 			kinds: []string{KindMalformed}},

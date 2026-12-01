@@ -31,6 +31,20 @@ func (p *heldInventoryPlugin) ResolveInventory(ctx context.Context, req plugin.R
 	}
 }
 
+// firstCall waits for the first ResolveInventory call and returns its context.
+func (p *heldInventoryPlugin) firstCall() context.Context {
+	for {
+		p.mu.Lock()
+		if len(p.ctxs) > 0 {
+			ctx := p.ctxs[0]
+			p.mu.Unlock()
+			return ctx
+		}
+		p.mu.Unlock()
+		time.Sleep(time.Millisecond)
+	}
+}
+
 // TestDependencyAcquisitionOutlastsAdvisoryLimit pins that, under a scan's context, the acquisition
 // every advisory of a build shares goes on past the time limit of the advisory that started it: that
 // advisory gets a cancelled result, and the next one the whole acquisition, observed once.
@@ -50,7 +64,7 @@ func TestDependencyAcquisitionOutlastsAdvisoryLimit(t *testing.T) {
 	if !first.InventoryCancelled || first.Fallback == nil {
 		t.Fatalf("first advisory: %+v, want a cancelled inventory and a fallback", first)
 	}
-	if err := p.ctxs[0].Err(); err != nil {
+	if err := p.firstCall().Err(); err != nil {
 		t.Fatalf("the acquisition ended with the first advisory's limit: %v", err)
 	}
 
@@ -100,15 +114,7 @@ func TestDependencyAcquisitionMixedCallers(t *testing.T) {
 			build := t.TempDir()
 			firstDone := make(chan DependencyAcquisitionResult, 1)
 			go func() { firstDone <- d.result(tt.first, build, build, p) }()
-			for {
-				p.mu.Lock()
-				n := len(p.ctxs)
-				p.mu.Unlock()
-				if n == 1 {
-					break
-				}
-				time.Sleep(time.Millisecond)
-			}
+			p.firstCall()
 
 			waiting, cancel := context.WithTimeout(tt.second, 20*time.Millisecond)
 			defer cancel()

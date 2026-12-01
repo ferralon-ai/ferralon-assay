@@ -248,8 +248,10 @@ type dependencyAcquirer struct {
 }
 
 type acquiredBuild struct {
-	once sync.Once
-	res  DependencyAcquisitionResult
+	once     sync.Once
+	done     chan struct{}
+	res      DependencyAcquisitionResult
+	panicked any
 }
 
 // acquireWorkers bounds concurrent registry fetches.
@@ -269,14 +271,51 @@ func (d *dependencyAcquirer) result(ctx context.Context, buildDir, checkoutRoot 
 		d.byDir[buildDir] = b
 	}
 	d.mu.Unlock()
-	b.once.Do(func() {
+	fill := func(ctx context.Context) {
 		b.res = d.acquire(ctx, buildDir, checkoutRoot, p)
 		b.res.Fallback = fallbackCause(b.res)
 		if d.cfg.Observe != nil {
 			d.cfg.Observe(b.res)
 		}
+	}
+	if !plugin.HasScanContext(ctx) {
+		b.once.Do(func() { fill(ctx) })
+		return b.res
+	}
+
+	// Every advisory of the scan reads this one result, so it is acquired under the scan's context
+	// rather than the first asker's: an advisory that runs out of time stops waiting, and the
+	// acquisition goes on for the rest.
+	first := false
+	b.once.Do(func() {
+		first = true
+		b.done = make(chan struct{})
+		go func() {
+			defer close(b.done)
+			scoped, cancel := plugin.ScanScoped(ctx)
+			defer cancel()
+			defer func() {
+				if r := recover(); r != nil {
+					b.panicked = r
+					b.res = DependencyAcquisitionResult{Mode: string(d.cfg.Mode), InventoryPartial: []string{plugin.PartialReasonToolFailure}}
+					b.res.Fallback = fallbackCause(b.res)
+				}
+			}()
+			fill(scoped)
+		}()
 	})
-	return b.res
+	select {
+	case <-b.done:
+		if first && b.panicked != nil {
+			panic(b.panicked)
+		}
+		return b.res
+	case <-ctx.Done():
+		// What acquire returns when its context ends before the inventory resolves.
+		res := DependencyAcquisitionResult{Mode: string(d.cfg.Mode), InventoryPartial: []string{plugin.PartialReasonToolFailure}, InventoryCancelled: true}
+		res.Fallback = fallbackCause(res)
+		return res
+	}
 }
 
 type npmPin struct {

@@ -325,7 +325,8 @@ func unrowedAdvisories(baseline *report.Report, advisories []assessment.VulnRef)
 // before assessing gets a scan_cut_short row, and cause is that stop (ownStop), "" when the
 // pass cut none.
 func assessUnrowed(ctx context.Context, req PRInheritRequest, baseline *report.Report, advisories []assessment.VulnRef) (findings []report.AdvisoryFinding, notes []report.PartialityNote, cause string) {
-	analysis := analysisOr(req.Analysis, ctx)
+	analysis, stopScan := analysisOr(req.Analysis, ctx)
+	defer stopScan()
 	assessOpts := scanOptions(req.AssessOptions)
 	cut := 0
 	advisories = cappedLast(bySignal(advisories, req.Advisories, baseline.Advisories, req.Signals, pipeline.AdvisorySourceOf(req.AssessOptions...)), baseline.Advisories)
@@ -389,7 +390,8 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 	var entrypoints []plugin.ResolvedLibraryEntrypoints
 	var entryRecords []plugin.EntryRootRecord
 	var toolchains []*report.SubjectToolchain
-	analysis := analysisOr(req.Analysis, ctx)
+	analysis, stopScan := analysisOr(req.Analysis, ctx)
+	defer stopScan()
 	assessOpts := scanOptions(req.AssessOptions)
 	// The baseline's rows were reached under its entry-point statement; under another they are
 	// assessed again, not inherited.
@@ -760,7 +762,8 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 	var entrypoints []plugin.ResolvedLibraryEntrypoints
 	var entryRecords []plugin.EntryRootRecord
 	var toolchains []*report.SubjectToolchain
-	analysis := analysisOr(req.Analysis, ctx)
+	analysis, stopScan := analysisOr(req.Analysis, ctx)
+	defer stopScan()
 	assessOpts := scanOptions(req.AssessOptions)
 	cut := 0
 	var assessed []report.Advisory

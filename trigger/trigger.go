@@ -221,7 +221,8 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 	// DECLARED as a scan-level partiality note (C3), never a silently short SBOM that would feed a
 	// later CVE-watch a shrunken query set. Coordinate-specific advisory resolution is RETAINED
 	// unchanged in the loop below (advisoryFromArtifacts still serves the finding path — §4.1 / C5).
-	analysis := analysisOr(req.Analysis, ctx)
+	analysis, stopScan := analysisOr(req.Analysis, ctx)
+	defer stopScan()
 	assessOpts := scanOptions(req.AssessOptions)
 	inv, invLanguage, launch, err := inventoryWithin(analysis, req.Codebase, req.AssessOptions...)
 	if err != nil {

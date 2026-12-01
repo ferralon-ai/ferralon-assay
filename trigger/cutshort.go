@@ -19,12 +19,13 @@ import (
 // ctx when the caller set none. Every advisory of the run assesses one checked-out tree, so it
 // carries one nested-module walk for them all (pipeline.WithNestedModuleMemo), and marks itself as the
 // scan's context (plugin.WithScanContext), so work the advisories share outlives one advisory's time
-// limit.
-func analysisOr(analysis, ctx context.Context) context.Context {
+// limit. The caller must call cancel when the run returns, which ends that work.
+func analysisOr(analysis, ctx context.Context) (context.Context, context.CancelFunc) {
 	if analysis == nil {
 		analysis = ctx
 	}
-	return plugin.WithScanContext(pipeline.WithNestedModuleMemo(analysis))
+	scan, cancel := context.WithCancel(analysis)
+	return plugin.WithScanContext(pipeline.WithNestedModuleMemo(scan)), cancel
 }
 
 // scanOptions is opts with one inventory memo for the scan that calls it, so the advisories of a

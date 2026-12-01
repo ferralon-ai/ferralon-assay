@@ -81,6 +81,62 @@ func TestDependencyAcquisitionWithoutScanContext(t *testing.T) {
 	}
 }
 
+// TestDependencyAcquisitionMixedCallers pins that callers with and without a scan context share one
+// acquisition: a caller that gives up while the other's is running gets a cancelled result, never a
+// complete-looking one, and a caller arriving after it finished reads it without blocking.
+func TestDependencyAcquisitionMixedCallers(t *testing.T) {
+	scan := plugin.WithScanContext(context.Background())
+	tests := []struct {
+		name          string
+		first, second context.Context
+	}{
+		{name: "scan first", first: scan, second: context.Background()},
+		{name: "no scan first", first: context.Background(), second: scan},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d := &dependencyAcquirer{cfg: DependencyAcquisition{Mode: DependencyCodeFetch, CacheDir: t.TempDir()}, byDir: map[string]*acquiredBuild{}}
+			p := &heldInventoryPlugin{release: make(chan struct{})}
+			build := t.TempDir()
+			firstDone := make(chan DependencyAcquisitionResult, 1)
+			go func() { firstDone <- d.result(tt.first, build, build, p) }()
+			for {
+				p.mu.Lock()
+				n := len(p.ctxs)
+				p.mu.Unlock()
+				if n == 1 {
+					break
+				}
+				time.Sleep(time.Millisecond)
+			}
+
+			waiting, cancel := context.WithTimeout(tt.second, 20*time.Millisecond)
+			defer cancel()
+			if res := d.result(waiting, build, build, p); !res.InventoryCancelled || res.Fallback == nil {
+				t.Fatalf("a caller giving up during the other's acquisition: %+v, want a cancelled inventory and a fallback", res)
+			}
+
+			close(p.release)
+			if res := <-firstDone; res.InventoryCancelled || len(res.InventoryPartial) != 0 {
+				t.Fatalf("first caller: %+v, want the whole acquisition", res)
+			}
+			got := make(chan DependencyAcquisitionResult, 1)
+			go func() { got <- d.result(tt.second, build, build, p) }()
+			select {
+			case res := <-got:
+				if res.InventoryCancelled || len(res.InventoryPartial) != 0 {
+					t.Errorf("later caller: %+v, want the whole acquisition", res)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("a later caller blocked on the finished acquisition")
+			}
+			if len(p.ctxs) != 1 {
+				t.Errorf("inventory resolved %d times, want 1", len(p.ctxs))
+			}
+		})
+	}
+}
+
 // TestWarmGoRunCacheSkips pins when the warm leaves the plugin alone, and whether a later advisory
 // of the scan may still warm.
 func TestWarmGoRunCacheSkips(t *testing.T) {

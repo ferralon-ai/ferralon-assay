@@ -267,55 +267,54 @@ func (d *dependencyAcquirer) result(ctx context.Context, buildDir, checkoutRoot 
 	d.mu.Lock()
 	b, ok := d.byDir[buildDir]
 	if !ok {
-		b = &acquiredBuild{}
+		b = &acquiredBuild{done: make(chan struct{})}
 		d.byDir[buildDir] = b
 	}
 	d.mu.Unlock()
-	fill := func(ctx context.Context) {
+	fill := func(ctx context.Context, release func()) {
+		defer close(b.done)
+		defer release()
+		defer func() {
+			if r := recover(); r != nil {
+				b.panicked = r
+				b.res = DependencyAcquisitionResult{Mode: string(d.cfg.Mode), InventoryPartial: []string{plugin.PartialReasonToolFailure}}
+				b.res.Fallback = fallbackCause(b.res)
+			}
+		}()
 		b.res = d.acquire(ctx, buildDir, checkoutRoot, p)
 		b.res.Fallback = fallbackCause(b.res)
 		if d.cfg.Observe != nil {
 			d.cfg.Observe(b.res)
 		}
 	}
-	if !plugin.HasScanContext(ctx) {
-		b.once.Do(func() { fill(ctx) })
-		return b.res
-	}
-
-	// Every advisory of the scan reads this one result, so it is acquired under the scan's context
-	// rather than the first asker's: an advisory that runs out of time stops waiting, and the
-	// acquisition goes on for the rest.
+	// Under a scan's context every advisory of the scan reads this one result, so it is acquired
+	// under the scan's context rather than the first asker's: an advisory that runs out of time stops
+	// waiting, and the acquisition goes on for the rest. Without one it runs under the first asker's.
+	// The fill runs outside once.Do so a caller arriving during it waits here, where it can give up.
 	first := false
-	b.once.Do(func() {
-		first = true
-		b.done = make(chan struct{})
-		go func() {
-			defer close(b.done)
-			scoped, cancel := plugin.ScanScoped(ctx)
-			defer cancel()
-			defer func() {
-				if r := recover(); r != nil {
-					b.panicked = r
-					b.res = DependencyAcquisitionResult{Mode: string(d.cfg.Mode), InventoryPartial: []string{plugin.PartialReasonToolFailure}}
-					b.res.Fallback = fallbackCause(b.res)
-				}
-			}()
-			fill(scoped)
-		}()
-	})
+	b.once.Do(func() { first = true })
+	switch {
+	case first && plugin.HasScanContext(ctx):
+		go fill(plugin.ScanScoped(ctx))
+	case first:
+		fill(ctx, func() {})
+	}
 	select {
 	case <-b.done:
-		if first && b.panicked != nil {
-			panic(b.panicked)
-		}
-		return b.res
 	case <-ctx.Done():
-		// What acquire returns when its context ends before the inventory resolves.
-		res := DependencyAcquisitionResult{Mode: string(d.cfg.Mode), InventoryPartial: []string{plugin.PartialReasonToolFailure}, InventoryCancelled: true}
-		res.Fallback = fallbackCause(res)
-		return res
+		select {
+		case <-b.done:
+		default:
+			// What acquire returns when its context ends before the inventory resolves.
+			res := DependencyAcquisitionResult{Mode: string(d.cfg.Mode), InventoryPartial: []string{plugin.PartialReasonToolFailure}, InventoryCancelled: true}
+			res.Fallback = fallbackCause(res)
+			return res
+		}
 	}
+	if first && b.panicked != nil {
+		panic(b.panicked)
+	}
+	return b.res
 }
 
 type npmPin struct {

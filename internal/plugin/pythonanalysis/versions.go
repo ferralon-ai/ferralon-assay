@@ -94,13 +94,14 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 		sources []string
 	)
 	want := normalizePyCoordinate(req.Coordinate)
-	manifests, parseFailed, scriptWithheld, installs, poetry, tooling, unrecognised, inactive, configNamed := versionSurfacesCached(ctx, req.BuildDir)
+	snap := surfacesCached(ctx, req.BuildDir)
+	manifests, parseFailed, scriptWithheld, installs, poetry, tooling, unrecognised, inactive, configNamed := snap.unpack()
 	var cause string
 	if parseFailed {
-		withheldOn, unreadAt := surfaceTraceCached(ctx, req.BuildDir)
-		cause = surfaceCause(unreadAt, withheldOn, scriptWithheld)
+		cause = surfaceCause(snap.UnreadPaths, snap.WithheldOn, scriptWithheld)
 	}
 	if tooling[want] {
+		cause = joinCause(cause, toolingCause(want, snap.ToolRuns))
 		parseFailed, scriptWithheld = true, true
 	}
 	if req.Strict && len(inactive) > 0 {

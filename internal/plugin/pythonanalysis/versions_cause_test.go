@@ -23,6 +23,7 @@ func TestResolveVersions_SurfaceCause(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		files   map[string]string
+		coord   string // default flask
 		strict  bool
 		reasons []string
 		cause   string
@@ -50,6 +51,25 @@ func TestResolveVersions_SurfaceCause(t *testing.T) {
 			files:   map[string]string{"requirements.txt": "flask==2.0.0\n", "ci/mypy.ini": "[mypy]\ninstall_types = True\n", "install.sh": "mypy --config-file ci/mypy.ini .\n"},
 			reasons: []string{plugin.PartialReasonToolFailure},
 			cause:   "install commands at ci/mypy.ini may install a package no manifest read here names",
+		},
+		{
+			name:    "mypy --install-types in a script",
+			files:   map[string]string{"requirements.txt": "flask==2.0.0\n", "install.sh": "mypy --install-types --non-interactive .\n"},
+			reasons: []string{plugin.PartialReasonToolFailure},
+			cause:   "install commands at install.sh may install a package no manifest read here names",
+		},
+		{
+			name:    "a tool install before the pins",
+			files:   map[string]string{"requirements.txt": "flask>=2\n", "install.sh": "pip install black && pip install -r requirements.txt\n"},
+			reasons: []string{plugin.PartialReasonToolFailure},
+			cause:   "install commands at install.sh may install a version of flask no manifest read here pins",
+		},
+		{
+			name:    "a seeded distribution",
+			files:   map[string]string{"requirements.txt": "flask==2.0.0\n"},
+			coord:   "pip",
+			reasons: []string{plugin.PartialReasonToolFailure},
+			cause:   "the interpreter, or a venv the build creates, seeds pip at a version no manifest read here records",
 		},
 		{
 			name:    "a tool install after the pins",
@@ -82,7 +102,11 @@ func TestResolveVersions_SurfaceCause(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := writeTree(t, tc.files)
-			res, err := ResolveDependencyVersions(context.Background(), plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: "flask", Strict: tc.strict})
+			coord := tc.coord
+			if coord == "" {
+				coord = "flask"
+			}
+			res, err := ResolveDependencyVersions(context.Background(), plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: coord, Strict: tc.strict})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -99,23 +123,33 @@ func TestResolveVersions_SurfaceCause(t *testing.T) {
 // TestResolveVersions_SurfaceCauseCached: a run-cached second pass names the surfaces the first
 // pass's walk withheld on, though the tree no longer holds them.
 func TestResolveVersions_SurfaceCauseCached(t *testing.T) {
-	dir := writeTree(t, map[string]string{"requirements.txt": "flask==2.0.0\n", "Makefile": "BOWER=./node_modules/bower/bin/bower\ndeps:\n\t${BOWER} install\n"})
-	ctx := cachedCtx(t)
-	req := plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: "flask"}
-	first, err := ResolveDependencyVersions(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(filepath.Join(dir, "Makefile")); err != nil {
-		t.Fatal(err)
-	}
-	second, err := ResolveDependencyVersions(ctx, req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = "install commands at Makefile may install a package no manifest read here names"
-	if first.Partiality.Cause != want || second.Partiality.Cause != want {
-		t.Fatalf("causes = %q, %q; want %q for both", first.Partiality.Cause, second.Partiality.Cause, want)
+	for _, tc := range []struct {
+		name, surface, body, reqs, want string
+	}{
+		{"withheld on", "Makefile", "BOWER=./node_modules/bower/bin/bower\ndeps:\n\t${BOWER} install\n", "flask==2.0.0\n",
+			"install commands at Makefile may install a package no manifest read here names"},
+		{"tool install", "install.sh", "pip install black && pip install -r requirements.txt\n", "flask>=2\n",
+			"install commands at install.sh may install a version of flask no manifest read here pins"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeTree(t, map[string]string{"requirements.txt": tc.reqs, tc.surface: tc.body})
+			ctx := cachedCtx(t)
+			req := plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: "flask"}
+			first, err := ResolveDependencyVersions(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(dir, tc.surface)); err != nil {
+				t.Fatal(err)
+			}
+			second, err := ResolveDependencyVersions(ctx, req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first.Partiality.Cause != tc.want || second.Partiality.Cause != tc.want {
+				t.Fatalf("causes = %q, %q; want %q for both", first.Partiality.Cause, second.Partiality.Cause, tc.want)
+			}
+		})
 	}
 }
 

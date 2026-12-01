@@ -69,6 +69,9 @@ type runFile struct {
 type surfaceTrace struct {
 	first              string
 	withheldOn, unread []string
+	// toolRuns are the surfaces of the tool installs whose order keeps the pins, which withhold
+	// per coordinate (tooling) rather than the build as a whole.
+	toolRuns []string
 }
 
 // scanSurfaces is versionSurfaces, and when runs is not nil it also records there every pip
@@ -194,6 +197,13 @@ func scanSurfaces(root string, runs *[]scriptRun, trace *surfaceTrace) (manifest
 		if keep, ok := order.pins(installs); ok {
 			for n := range order.withheld(keep) {
 				tooling[n] = true
+			}
+			if trace != nil {
+				for _, r := range order.toolRuns {
+					trace.toolRuns = append(trace.toolRuns, relSlash(root, r.surface))
+				}
+				slices.Sort(trace.toolRuns)
+				trace.toolRuns = slices.Compact(trace.toolRuns)
 			}
 		} else {
 			scriptWithheld, toolOrderWithheld = true, true

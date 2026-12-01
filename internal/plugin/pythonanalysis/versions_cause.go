@@ -1,7 +1,6 @@
 package pythonanalysis
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,15 +9,6 @@ import (
 )
 
 const surfaceListMax = 5
-
-// surfaceTraceCached is the surfaces behind the walk's withhold under root (surfaceTrace),
-// through the run cache versionSurfacesCached shares.
-func surfaceTraceCached(ctx context.Context, root string) (withheldOn, unread []string) {
-	snap, _ := cachedResult(ctx, "versurf", []string{root}, func() (surfacesSnapshot, error) {
-		return surfacesSnapshotOf(root), nil
-	})
-	return snap.WithheldOn, snap.UnreadPaths
-}
 
 // surfaceCause names, for the tool_failure an install surface causes, the surfaces the
 // script-install rule withheld on and those left unread. It carries paths and fixed text only, no
@@ -40,6 +30,19 @@ func surfaceCause(unread, withheldOn []string, withheld bool) string {
 		cause = joinCause(cause, surfaceList(unread)+" were not read in full")
 	}
 	return cause
+}
+
+// toolingCause names, for a coordinate withheld alone (tooling), what installs it outside the
+// manifests: the interpreter's seeding for a seeded distribution, else the tool installs at
+// toolRuns.
+func toolingCause(want string, toolRuns []string) string {
+	switch {
+	case slices.Contains(seededDistributions, want):
+		return "the interpreter, or a venv the build creates, seeds " + want + " at a version no manifest read here records"
+	case len(toolRuns) > 0:
+		return "install commands at " + surfaceList(toolRuns) + " may install a version of " + want + " no manifest read here pins"
+	}
+	return ""
 }
 
 // strictCause is the cause strict mode adds when it withholds an answer that would assume the

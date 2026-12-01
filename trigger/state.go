@@ -230,8 +230,11 @@ func inheritBaseline(baseline *report.Report, req PRInheritRequest, state *state
 	// The inherited rows' verdicts were not re-derived, so the baseline's coverage limits
 	// are still exactly the limits of what this Report asserts. Dropping them here
 	// would make an inherited partial scan render clean on the PR surface.
-	b.AddPartiality(withoutCutShortCount(baseline.Partiality)...)
+	b.AddPartiality(withoutRecounted(baseline.Partiality)...)
 	if note, ok := recountCutShort(rows, baseline.Partiality, cause); ok {
+		b.AddPartiality(note)
+	}
+	if note, ok := recountCapped(rows, advisoryTimeLimit(req.Analysis)); ok {
 		b.AddPartiality(note)
 	}
 	// THIS run's work-set limits too. Inheriting findings does not inherit the reason the
@@ -292,7 +295,7 @@ func validateRows(rep report.Report, keys map[string]struct{}) error {
 func unrowedAdvisories(baseline *report.Report, advisories []assessment.VulnRef) []assessment.VulnRef {
 	rows := make(map[string]struct{}, len(baseline.Advisories))
 	for _, f := range baseline.Advisories {
-		if f.UndeterminedReason == report.ReasonScanCutShort {
+		if noVerdictRow(f) {
 			continue
 		}
 		rows[f.Advisory.ID+"\x00"+f.Advisory.Source] = struct{}{}
@@ -322,10 +325,11 @@ func unrowedAdvisories(baseline *report.Report, advisories []assessment.VulnRef)
 // before assessing gets a scan_cut_short row, and cause is that stop (ownStop), "" when the
 // pass cut none.
 func assessUnrowed(ctx context.Context, req PRInheritRequest, baseline *report.Report, advisories []assessment.VulnRef) (findings []report.AdvisoryFinding, notes []report.PartialityNote, cause string) {
-	analysis := analysisOr(req.Analysis, ctx)
+	analysis, stopScan := analysisOr(req.Analysis, ctx)
+	defer stopScan()
 	assessOpts := scanOptions(req.AssessOptions)
 	cut := 0
-	advisories = bySignal(advisories, req.Advisories, baseline.Advisories, req.Signals, pipeline.AdvisorySourceOf(req.AssessOptions...))
+	advisories = cappedLast(bySignal(advisories, req.Advisories, baseline.Advisories, req.Signals, pipeline.AdvisorySourceOf(req.AssessOptions...)), baseline.Advisories)
 	passes := newAdvisoryPasses(analysis, requestsFor(advisories, req.Codebase), assessOpts)
 	defer passes.close()
 	for i, adv := range advisories {
@@ -334,6 +338,10 @@ func assessUnrowed(ctx context.Context, req PRInheritRequest, baseline *report.R
 		if stopped {
 			findings = append(findings, cutShortFinding(adv))
 			cut++
+			continue
+		}
+		if limit, ok := cappedBy(err); ok {
+			findings = append(findings, cappedFinding(adv, limit))
 			continue
 		}
 		if err != nil {
@@ -368,7 +376,7 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 	// A scan_cut_short row says nothing, so it has no claim to stand over a fresh finding.
 	baselineRows := make(map[string]struct{}, len(baseline.Advisories))
 	for _, f := range baseline.Advisories {
-		if f.UndeterminedReason == report.ReasonScanCutShort {
+		if noVerdictRow(f) {
 			continue
 		}
 		baselineRows[f.Advisory.ID+"\x00"+f.Advisory.Source] = struct{}{}
@@ -382,7 +390,8 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 	var entrypoints []plugin.ResolvedLibraryEntrypoints
 	var entryRecords []plugin.EntryRootRecord
 	var toolchains []*report.SubjectToolchain
-	analysis := analysisOr(req.Analysis, ctx)
+	analysis, stopScan := analysisOr(req.Analysis, ctx)
+	defer stopScan()
 	assessOpts := scanOptions(req.AssessOptions)
 	// The baseline's rows were reached under its entry-point statement; under another they are
 	// assessed again, not inherited.
@@ -396,7 +405,7 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 	// are assessed again, not inherited.
 	launchChanged := relaunched(baseline.SBOM, req.PRSBOM)
 	cut := 0
-	advisories := bySignal(req.Advisories, req.Advisories, baseline.Advisories, req.Signals, pipeline.AdvisorySourceOf(req.AssessOptions...))
+	advisories := cappedLast(bySignal(req.Advisories, req.Advisories, baseline.Advisories, req.Signals, pipeline.AdvisorySourceOf(req.AssessOptions...)), baseline.Advisories)
 	passes := newAdvisoryPasses(analysis, requestsFor(advisories, req.Codebase), assessOpts)
 	defer passes.close()
 	for i, adv := range advisories {
@@ -406,6 +415,11 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 			reFindings[adv.ID+"\x00"+adv.Source] = cutShortFinding(adv)
 			freshIDs[adv.ID] = struct{}{}
 			cut++
+			continue
+		}
+		if limit, ok := cappedBy(err); ok {
+			reFindings[adv.ID+"\x00"+adv.Source] = cappedFinding(adv, limit)
+			freshIDs[adv.ID] = struct{}{}
 			continue
 		}
 		if err != nil {
@@ -507,7 +521,7 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 	}
 	// Baseline limits apply to the findings inherited verbatim; the fresh notes apply
 	// to the re-analyzed slice. Build de-duplicates the union.
-	b.AddPartiality(withoutCutShortCount(described.Partiality)...)
+	b.AddPartiality(withoutRecounted(described.Partiality)...)
 	b.AddPartiality(notes...)
 	// The head's entry points for each ecosystem this pass resolved them on, else the baseline's,
 	// which the inherited refutations rest on.
@@ -518,6 +532,9 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 	carryToolchain(b, toolchains, described)
 	b.AddPartiality(req.WorkSetLimits...)
 	if note, ok := recountCutShort(rows, described.Partiality, ownStop(analysis, cut)); ok {
+		b.AddPartiality(note)
+	}
+	if note, ok := recountCapped(rows, advisoryTimeLimit(analysis)); ok {
 		b.AddPartiality(note)
 	}
 
@@ -705,7 +722,7 @@ func cutOnlyKeys(prior *report.Report) map[string]bool {
 	out := map[string]bool{}
 	for _, f := range prior.Advisories {
 		key := f.Advisory.ID + "\x00" + f.Advisory.Source
-		if f.UndeterminedReason != report.ReasonScanCutShort {
+		if !noVerdictRow(f) {
 			out[key] = false
 		} else if _, ok := out[key]; !ok {
 			out[key] = true
@@ -745,7 +762,8 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 	var entrypoints []plugin.ResolvedLibraryEntrypoints
 	var entryRecords []plugin.EntryRootRecord
 	var toolchains []*report.SubjectToolchain
-	analysis := analysisOr(req.Analysis, ctx)
+	analysis, stopScan := analysisOr(req.Analysis, ctx)
+	defer stopScan()
 	assessOpts := scanOptions(req.AssessOptions)
 	cut := 0
 	var assessed []report.Advisory
@@ -789,8 +807,8 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 		todo = append(todo, watched{assessment.VulnRef{ID: f.Advisory.ID, Source: f.Advisory.Source}, key, cutKeys[key] || remoded})
 		keyed[key] = struct{}{}
 	}
-	// Most likely exploited first, so a stop reaches the least likely last. A stable sort: with no
-	// signals todo keeps the order above.
+	// Most likely exploited first, so a stop reaches the least likely last, and a retry of a capped
+	// row after every other (cappedLast). A stable sort: with no signals todo keeps the order above.
 	refs := make([]assessment.VulnRef, len(todo))
 	for i, w := range todo {
 		refs[i] = w.ref
@@ -800,7 +818,14 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 	for i := range order {
 		order[i] = i
 	}
-	sort.SliceStable(order, func(a, b int) bool { return prios[order[a]].before(prios[order[b]]) })
+	reasons := noVerdictReasons(prior.Advisories)
+	capped := func(i int) bool { return reasons[todo[i].key] == report.ReasonAdvisoryTimeLimit }
+	sort.SliceStable(order, func(a, b int) bool {
+		if capped(order[a]) != capped(order[b]) {
+			return !capped(order[a])
+		}
+		return prios[order[a]].before(prios[order[b]])
+	})
 	sorted := make([]watched, len(todo))
 	for i, j := range order {
 		sorted[i] = todo[j]
@@ -837,6 +862,12 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 			freshIDs[ref.ID] = struct{}{}
 			undetermined[ref.ID] = true
 			cut++
+			return
+		}
+		if limit, ok := cappedBy(err); ok {
+			reFindings[key] = cappedFinding(ref, limit)
+			freshIDs[ref.ID] = struct{}{}
+			undetermined[ref.ID] = true
 			return
 		}
 		if err != nil {
@@ -939,7 +970,7 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 	shapes := map[string]*shape{}
 	freshCut := map[string]bool{}
 	for key, re := range reFindings {
-		freshCut[key] = re.UndeterminedReason == report.ReasonScanCutShort
+		freshCut[key] = noVerdictRow(re)
 	}
 	for _, f := range prior.Advisories {
 		key := f.Advisory.ID + "\x00" + f.Advisory.Source
@@ -949,7 +980,7 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 			shapes[key] = sh
 		}
 		sh.rows++
-		if f.UndeterminedReason == report.ReasonScanCutShort {
+		if noVerdictRow(f) {
 			sh.cuts++
 		}
 		switch {
@@ -1016,7 +1047,7 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 	if remoded {
 		described = otherModeRun(prior, describesStoredSBOM)
 	}
-	b.AddPartiality(withoutCutShortCount(described.Partiality)...)
+	b.AddPartiality(withoutRecounted(described.Partiality)...)
 	b.AddPartiality(notes...)
 	b.WithLibraryEntrypoints(entrypoints...)
 	b.WithEntryRoots(headEntryRoots(entryRecords, entrypoints, described.LibraryEntrypoints)...)
@@ -1024,6 +1055,9 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 	b.WithEntryRoots(described.Entrypoints...)
 	carryToolchain(b, toolchains, described)
 	if note, ok := recountCutShort(rows, described.Partiality, ownStop(analysis, cut)); ok {
+		b.AddPartiality(note)
+	}
+	if note, ok := recountCapped(rows, advisoryTimeLimit(analysis)); ok {
 		b.AddPartiality(note)
 	}
 	if cut > 0 || (req.Hold != nil && req.Hold(state.DepFetch)) {

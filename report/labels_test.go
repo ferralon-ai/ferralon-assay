@@ -5,6 +5,7 @@ import "testing"
 func TestCauseOfReason(t *testing.T) {
 	for reason, want := range map[string]UndeterminedCause{
 		ReasonScanCutShort:               CauseScanIncomplete,
+		ReasonAdvisoryTimeLimit:          CauseScanIncomplete,
 		ReasonDependencyNotFetched:       CauseScanIncomplete,
 		"tool_failure:inventory_failed":  CauseScanIncomplete,
 		ReasonPackageVersionUnresolved:   CauseMissingContext,

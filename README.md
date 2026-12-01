@@ -262,6 +262,21 @@ Action's own setup, so the scan ends itself first. The Action defaults `scan-tim
 one is set. Either way, a job timeout or cancellation still stops analysis and gives the scan a few seconds to publish what it assessed. The Action's
 `scan-truncated` output is `true` when either happened.
 
+One advisory's analysis may also run for at most `advisory-timeout` (the `-advisory-timeout` flag or
+`ASSAY_ADVISORY_TIMEOUT`), a third of `scan-timeout` unless set (`5m` at the `15m` default; no limit
+when the scan has none), so one slow advisory cannot spend the whole scan. An advisory that runs past
+it is stopped and reported undetermined (`advisory_time_limit`) with the limit named, never as safe;
+the scan goes on to the next advisory, and a later `cve-watch` run assesses it again under the same
+limit. The next baseline assesses it after the rest of its band, and `pr-inherit` and `cve-watch`
+retry it after every other advisory they assess. `0` sets no per-advisory limit. The limit bounds
+the analysis stages of each package instance an advisory is assessed on: the matching stages every
+advisory runs first are not under it, and each sibling major-version instance is assessed under a
+limit of its own. In a Go build, the analysis the scan's Go advisories share (the govulncheck run,
+the call graphs and the left-out engine) is prepared once for the scanned build, under
+`scan-timeout`, before the first Go advisory's analysis. Shared work it does not prepare (another
+build directory, a sibling instance, or a preparation that was skipped or failed) is done under the
+limit of the advisory that needs it.
+
 ## Advisory corpus
 
 Advisories load from an external advisory corpus, and **a run must consume one** — point the

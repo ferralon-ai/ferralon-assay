@@ -18,6 +18,7 @@ type Request struct {
 	GenerateHarness  *GenerateHarnessRequest  `json:"generate_harness,omitempty"`
 	BuildManifest    *BuildManifestRequest    `json:"build_manifest,omitempty"`
 	ResolveInventory *ResolveInventoryRequest `json:"resolve_inventory,omitempty"`
+	WarmRunCache     *WarmRunCacheRequest     `json:"warm_run_cache,omitempty"`
 
 	CapabilityManifest *CapabilityManifestRequest `json:"capability_manifest,omitempty"`
 }
@@ -40,6 +41,7 @@ type Response struct {
 	Harness          *HarnessResult           `json:"harness,omitempty"`
 	BuildManifest    *BuildManifestResult     `json:"build_manifest,omitempty"`
 	Inventory        *DependencyInventory     `json:"inventory,omitempty"`
+	WarmRunCache     *WarmRunCacheResult      `json:"warm_run_cache,omitempty"`
 
 	Manifest *capability.Manifest `json:"manifest,omitempty"`
 }
@@ -61,4 +63,5 @@ const (
 	OpBuildManifest      = "build_manifest"
 	OpResolveInventory   = "resolve_inventory"
 	OpCapabilityManifest = "capability_manifest"
+	OpWarmRunCache       = "warm_run_cache"
 )

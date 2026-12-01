@@ -1146,6 +1146,12 @@ const (
 	// the row says nothing about the codebase. As a scan-level note it names the cause, how many
 	// advisories were not assessed, and how to give the scan more time.
 	ReasonScanCutShort = "scan_cut_short"
+	// ReasonAdvisoryTimeLimit: this advisory's analysis ran past the per-advisory time limit, so
+	// it was stopped and the scan went on to the next advisory. Nothing the stopped analysis
+	// produced is kept, so the row says nothing about the codebase. The row's detail names the
+	// limit, which defaults to a third of the scan's time limit; a later cve-watch run assesses
+	// the advisory again. As a scan-level note it names the limit and how to raise it.
+	ReasonAdvisoryTimeLimit = "advisory_time_limit"
 	// ReasonDependencyNotFetched: the advisory was last assessed on a run that read less of the
 	// dependency code its lock pins (the fetch fell back, or a registry failed some packages),
 	// and no run that read it has assessed the advisory since. The verdict that run reached rests

@@ -17,12 +17,15 @@ import (
 
 // analysisOr is the context a run's analysis half runs under: the request's Analysis context, or
 // ctx when the caller set none. Every advisory of the run assesses one checked-out tree, so it
-// carries one nested-module walk for them all (pipeline.WithNestedModuleMemo).
-func analysisOr(analysis, ctx context.Context) context.Context {
+// carries one nested-module walk for them all (pipeline.WithNestedModuleMemo), and marks itself as the
+// scan's context (plugin.WithScanContext), so work the advisories share outlives one advisory's time
+// limit. The caller must call cancel when the run returns, which ends that work.
+func analysisOr(analysis, ctx context.Context) (context.Context, context.CancelFunc) {
 	if analysis == nil {
 		analysis = ctx
 	}
-	return pipeline.WithNestedModuleMemo(analysis)
+	scan, cancel := context.WithCancel(analysis)
+	return plugin.WithScanContext(pipeline.WithNestedModuleMemo(scan)), cancel
 }
 
 // scanOptions is opts with one inventory memo for the scan that calls it, so the advisories of a
@@ -35,16 +38,25 @@ func scanOptions(opts []pipeline.AssessOption) []pipeline.AssessOption {
 // stopped before the assessment returned. A stopped assessment's result is discarded whether it
 // succeeded or failed: a stage may swallow the cancellation and return a result built on work it
 // never finished, and a refutation resting on that would be a false negative.
+//
+// The assessment runs under the per-advisory time limit analysis carries; one that runs past it is
+// discarded the same way and returns a cappedError.
 func assessWithin(analysis context.Context, areq assessment.Request, opts ...pipeline.AssessOption) (artifact.Store, string, bool, error) {
 	if analysis.Err() != nil {
 		return nil, "", true, nil
 	}
 	start := time.Now()
-	st, assessmentID, err := assess(analysis, areq, opts...)
+	capped, release := withAdvisoryTimeLimit(analysis)
+	st, assessmentID, err := assess(capped, areq, opts...)
+	hit := hitLimit(capped)
+	release()
 	if analysis.Err() != nil {
 		return nil, "", true, nil
 	}
 	observeAssessed(analysis, areq.Vulnerability, start)
+	if hit {
+		return nil, "", false, &cappedError{limit: advisoryTimeLimit(analysis)}
+	}
 	return st, assessmentID, false, err
 }
 

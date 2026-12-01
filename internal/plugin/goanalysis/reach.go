@@ -164,26 +164,7 @@ func reconcile(paths []plugin.ReachPath, cg plugin.CallGraphResult, notReachable
 // ScanToolchain. It never fails the scan and never silently claims the subject was
 // scanned — the caller decides what an empty path set is evidence of.
 func Reachability(ctx context.Context, req plugin.ReachabilityRequest) (plugin.ReachabilityResult, error) {
-	ctx, err := withGoWork(ctx, req.GoWork)
-	ctx = withStrict(ctx, req.Strict)
-	if err != nil {
-		return plugin.ReachabilityResult{}, err
-	}
-	baseEnv := reachBaseEnv(ctx)
-	env, scanToolchain, switched := subjectToolchainEnv(ctx, baseEnv, req.BuildDir, req.GoToolchain)
-
-	scanned, err := runGovulncheck(ctx, req, env, !switched)
-	if err != nil && switched {
-		// The subject's toolchain materialized but could not complete the scan — its stdlib
-		// cannot build this module, or the older go command rejects the go.mod. Fall back to
-		// the analyzer's toolchain: the scan must still produce a result (an aborted scan
-		// would be a worse failure than a disclosed partial one), and ScanToolchain then
-		// reports the analyzer's toolchain so no caller mistakes this for a subject scan.
-		// The failed switched run is not cached, so every advisory retries it before reading the
-		// cached fallback stream; that costs time only, and caching the failure would not be safe.
-		env, scanToolchain, switched = baseEnv, goEnvVersion(ctx, req.BuildDir, baseEnv), false
-		scanned, err = runGovulncheck(ctx, req, env, true)
-	}
+	ctx, env, scanToolchain, scanned, err := reachScan(ctx, req)
 	if err != nil {
 		return plugin.ReachabilityResult{}, err
 	}
@@ -206,6 +187,33 @@ func Reachability(ctx context.Context, req plugin.ReachabilityRequest) (plugin.R
 	}
 	res.ScanToolchain = scanToolchain
 	return unversionedOnPartialRun(res, scanned, req.Package), nil
+}
+
+// reachScan is Reachability's govulncheck run for req: the context every later step of Reachability
+// runs under, the environment and toolchain the run resolved to, and what the run says about
+// req.VulnID.
+func reachScan(ctx context.Context, req plugin.ReachabilityRequest) (context.Context, []string, string, vulnScan, error) {
+	ctx, err := withGoWork(ctx, req.GoWork)
+	ctx = withStrict(ctx, req.Strict)
+	if err != nil {
+		return ctx, nil, "", vulnScan{}, err
+	}
+	baseEnv := reachBaseEnv(ctx)
+	env, scanToolchain, switched := subjectToolchainEnv(ctx, baseEnv, req.BuildDir, req.GoToolchain)
+
+	scanned, err := runGovulncheck(ctx, req, env, !switched)
+	if err != nil && switched {
+		// The subject's toolchain materialized but could not complete the scan — its stdlib
+		// cannot build this module, or the older go command rejects the go.mod. Fall back to
+		// the analyzer's toolchain: the scan must still produce a result (an aborted scan
+		// would be a worse failure than a disclosed partial one), and ScanToolchain then
+		// reports the analyzer's toolchain so no caller mistakes this for a subject scan.
+		// The failed switched run is not cached, so every advisory retries it before reading the
+		// cached fallback stream; that costs time only, and caching the failure would not be safe.
+		env, scanToolchain, switched = baseEnv, goEnvVersion(ctx, req.BuildDir, baseEnv), false
+		scanned, err = runGovulncheck(ctx, req, env, true)
+	}
+	return ctx, env, scanToolchain, scanned, err
 }
 
 // matchOnlyResult answers a MatchOnly request from one govulncheck run: AnalyzerMatched when the run
@@ -1177,6 +1185,7 @@ func runGovulncheck(ctx context.Context, req plugin.ReachabilityRequest, env []s
 		return vulnScan{}, fmt.Errorf("parse govulncheck json: %w", err)
 	}
 	scanned.partial = partial
+	scanned.stream = out
 	return scanned, nil
 }
 
@@ -1619,6 +1628,8 @@ type vulnScan struct {
 	partial *partialRun
 	// vulnID is the advisory id the scan was read for, or "" when a caller built the scan by hand.
 	vulnID string
+	// stream is the govulncheck output the scan was read from, which holds every advisory's findings.
+	stream []byte
 }
 
 // vulnerableSymbols returns module's vulnerable packages (vulnerablePackages), each with the symbols

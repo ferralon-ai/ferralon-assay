@@ -585,6 +585,48 @@ type ReachabilityRequest struct {
 	Strict bool `json:"strict,omitempty"`
 }
 
+// WarmRunCacheRequest asks a lane to fill, ahead of a scan's advisories, the run-cache entries their
+// assessments share: the per-tree work each would otherwise compute under its own time limit. Every
+// field but VulnIDs is as on the ReachabilityRequest each advisory's assessment sends for this build,
+// so the entries the warm stores are the ones those requests read. VulnIDs are the advisories the
+// scan admitted, as Reachability's VulnID; a lane reads them only to decide which advisory-gated
+// entries any of them may need.
+type WarmRunCacheRequest struct {
+	BuildDir           string              `json:"build_dir"`
+	GoWork             string              `json:"go_work,omitempty"`
+	GoToolchain        string              `json:"go_toolchain,omitempty"`
+	GoToolchainFloor   string              `json:"go_toolchain_floor,omitempty"`
+	LibraryEntrypoints *LibraryEntrypoints `json:"library_entrypoints,omitempty"`
+	Strict             bool                `json:"strict,omitempty"`
+	VulnIDs            []string            `json:"vuln_ids,omitempty"`
+}
+
+// WarmRunCacheResult says what a warm did with each kind of entry it covers, for the host's log
+// only: nothing reads it to decide a result.
+type WarmRunCacheResult struct {
+	Steps []WarmStep `json:"steps"`
+}
+
+// WarmStep is one kind of run-cache entry a warm covered. Outcome is WarmStored, WarmFailed, WarmRan
+// or WarmSkipped; Detail is the failure, or what a gate decided.
+type WarmStep struct {
+	Kind    string `json:"kind"`
+	Outcome string `json:"outcome"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+const (
+	// WarmStored: the entry is in the run cache.
+	WarmStored = "stored"
+	// WarmFailed: its compute failed, so nothing was stored and an advisory computes it lazily.
+	WarmFailed = "failed"
+	// WarmRan: the step ran the advisory path that stores the entry when its compute succeeds, and
+	// that path reports neither.
+	WarmRan = "ran"
+	// WarmSkipped: a gate found no admitted advisory that may need the entry.
+	WarmSkipped = "skipped"
+)
+
 // --- result payloads ---
 
 // SymbolKind discriminates the eight §4.3 symbol categories. Comparable (string kind).

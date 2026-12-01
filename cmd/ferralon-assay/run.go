@@ -530,6 +530,7 @@ type runFlags struct {
 	depNPMRCEnv      *string
 	depTimeout       *string
 	scanTimeoutRaw   *string
+	perAdvisoryRaw   *string
 	strictness       *string
 	repoStrictness   string      // the strictness key of .github/ferralon.yml; "" when none — set from the acquired target
 	resolvedMode     report.Mode // the run's strictness and its source — set by strictnessOption
@@ -629,6 +630,7 @@ func registerRunFlags(fs *flag.FlagSet) *runFlags {
 		depTimeout:     fs.String("dependency-timeout", "", "how long dependency acquisition may run before the packages still pending are recorded unread. Overrides "+envDependencyTimeout+" (default: 15m)"),
 		strictness:     fs.String("strictness", "", "how the analysis treats an assumption it inferred: practical, which may clear a row under an assumption the row names, or strict, which clears no row that rests on an assumption it inferred. Overrides the strictness key of .github/ferralon.yml and "+envStrictness+" (default: practical)"),
 		scanTimeoutRaw: fs.String("scan-timeout", "", "how long the whole scan may run, counted from start. Analysis stops early enough to publish the report, and every advisory not yet assessed is reported as not assessed. 0 sets no limit. Overrides "+envScanTimeout+" (default: no limit)"),
+		perAdvisoryRaw: fs.String("advisory-timeout", "", "how long the analysis stages of each package instance an advisory is assessed on may run; the matching stages every advisory runs first are not under it, and each sibling major-version instance gets a limit of its own. An advisory that runs past it is stopped and reported undetermined (advisory_time_limit), naming the limit, and the scan goes on to the next; a later cve-watch run assesses it again. 0 sets no limit. Overrides "+envAdvisoryTimeout+" (default: a third of -scan-timeout, no limit when the scan has none)"),
 	}
 }
 
@@ -1361,7 +1363,7 @@ func runPRInherit(args []string) error {
 		return err
 	}
 
-	timeout, err := f.scanTimeout()
+	timeout, perAdvisory, err := f.scanLimits()
 	if err != nil {
 		return err
 	}
@@ -1369,7 +1371,7 @@ func runPRInherit(args []string) error {
 	defer budget.release()
 	timer := &phaseTimer{w: os.Stderr}
 	stages, clock := startRunClock(budget.analysis)
-	ctx, analysis := budget.flush, trigger.WithAdvisoryTiming(trigger.WithTiming(stages, timer.observe), timer.observeAdvisory)
+	ctx, analysis := budget.flush, trigger.WithAdvisoryTimeLimit(trigger.WithAdvisoryTiming(trigger.WithTiming(stages, timer.observe), timer.observeAdvisory), perAdvisory)
 
 	cfg, err := f.resolve(analysis, true)
 	var missing *analyzerMissingError
@@ -1421,6 +1423,9 @@ func runPRInherit(args []string) error {
 		if len(res.CutShortAdvisories) > 0 {
 			fmt.Fprintf(os.Stdout, "  cut short:  %s (no usable baseline row; the scan stopped before assessing them)\n", strings.Join(res.CutShortAdvisories, ", "))
 		}
+		if len(res.CappedAdvisories) > 0 {
+			fmt.Fprintf(os.Stdout, "  capped:     %s (no usable baseline row; the analysis ran past the per-advisory time limit)\n", strings.Join(res.CappedAdvisories, ", "))
+		}
 	} else {
 		fmt.Fprintf(os.Stdout, "  path:       re-analyzed affected slice\n")
 		changed := strings.Join(res.ChangedPackages, ", ")
@@ -1462,7 +1467,7 @@ func runCVEWatch(args []string) error {
 		return err
 	}
 
-	timeout, err := f.scanTimeout()
+	timeout, perAdvisory, err := f.scanLimits()
 	if err != nil {
 		return err
 	}
@@ -1470,7 +1475,7 @@ func runCVEWatch(args []string) error {
 	defer budget.release()
 	timer := &phaseTimer{w: os.Stderr}
 	stages, clock := startRunClock(budget.analysis)
-	ctx, analysis := budget.flush, trigger.WithAdvisoryTiming(trigger.WithTiming(stages, timer.observe), timer.observeAdvisory)
+	ctx, analysis := budget.flush, trigger.WithAdvisoryTimeLimit(trigger.WithAdvisoryTiming(trigger.WithTiming(stages, timer.observe), timer.observeAdvisory), perAdvisory)
 
 	// widen=false: cve-watch's work set is the OSV query it makes below, against the STORED SBOM and
 	// diffed against a cursor. That mechanism is the one the scan path now borrows; re-widening the

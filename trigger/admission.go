@@ -63,6 +63,10 @@ type ScheduledAdvisory struct {
 	// carried is set for an advisory the previous run's scan stopped before assessing. It orders
 	// work after the band and ahead of signal priority, and is read only by admitAdvisories.
 	carried bool
+	// capped is set for an advisory the previous run stopped at the per-advisory time limit. It
+	// orders work after every uncapped advisory in its band, so a retry spends only what the rest of
+	// the band leaves; it is read only by admitAdvisories.
+	capped bool
 	// priority is the advisory's EPSS/KEV standing among the run's advisories. Zero is "no
 	// signal", which is every advisory when the run has no signals.
 	priority signalPriority
@@ -143,7 +147,7 @@ func admit(band Band) Admission {
 // returned []assessment.VulnRef — the only thing that reaches assess()/S1 — has no band.
 //
 // Admission is stable-ordered by band rank (immediate before standard before the
-// fail-open default), then by carried-from-the-previous-run, then by signal priority (KEV-listed, then EPSS descending, then no
+// fail-open default), then by carried-from-the-previous-run, then uncapped before capped-in-the-previous-run, then by signal priority (KEV-listed, then EPSS descending, then no
 // signal), then by input position, so the likeliest-exploited advisories are assessed before
 // a time budget stops the scan; ordering is a scheduling effect only and never changes any
 // verdict. With no bands and no signals supplied every case ties on both and the order is
@@ -153,6 +157,7 @@ func admitAdvisories(scheduled []ScheduledAdvisory) AdmissionResult {
 		vuln    assessment.VulnRef
 		rank    int
 		carried bool
+		capped  bool
 		prio    signalPriority
 		idx     int
 	}
@@ -161,7 +166,7 @@ func admitAdvisories(scheduled []ScheduledAdvisory) AdmissionResult {
 	for i, s := range scheduled {
 		switch admit(s.Band) {
 		case AdmitNow:
-			admit0 = append(admit0, ranked{vuln: s.Vuln, rank: bandRank(s.Band), carried: s.carried, prio: s.priority, idx: i})
+			admit0 = append(admit0, ranked{vuln: s.Vuln, rank: bandRank(s.Band), carried: s.carried, capped: s.capped, prio: s.priority, idx: i})
 		case AdmitDefer:
 			res.Deferred = append(res.Deferred, s.Vuln.ID)
 		case AdmitSkip:
@@ -174,6 +179,9 @@ func admitAdvisories(scheduled []ScheduledAdvisory) AdmissionResult {
 		}
 		if admit0[a].carried != admit0[b].carried {
 			return admit0[a].carried
+		}
+		if admit0[a].capped != admit0[b].capped {
+			return !admit0[a].capped
 		}
 		if pa, pb := admit0[a].prio, admit0[b].prio; pa.before(pb) || pb.before(pa) {
 			return pa.before(pb)
@@ -273,22 +281,20 @@ func signalPriorities(subjects, workSet []assessment.VulnRef, rows []report.Advi
 }
 
 // withCarried returns scheduled with the carried flag set on each advisory that prior holds a
-// scan_cut_short row for, by ID and source. A cut row whose advisory is not in scheduled sets
-// nothing: a baseline drops it, never retries it. cve-watch has no work set, so it keeps the row
-// as cut.
+// scan_cut_short row for, and the capped flag on each it holds only advisory_time_limit rows for
+// (noVerdictReasons), by ID and source. A row whose advisory is not in scheduled sets nothing: a
+// baseline drops it, never retries it. cve-watch has no work set, so it keeps the row as it was.
 func withCarried(scheduled []ScheduledAdvisory, prior *report.Report) []ScheduledAdvisory {
-	cut := map[string]struct{}{}
-	for _, f := range prior.Advisories {
-		if f.UndeterminedReason == report.ReasonScanCutShort {
-			cut[f.Advisory.ID+"\x00"+f.Advisory.Source] = struct{}{}
-		}
-	}
-	if len(cut) == 0 {
+	reasons := noVerdictReasons(prior.Advisories)
+	if len(reasons) == 0 {
 		return scheduled
 	}
 	for i, s := range scheduled {
-		if _, ok := cut[s.Vuln.ID+"\x00"+s.Vuln.Source]; ok {
+		switch reasons[s.Vuln.ID+"\x00"+s.Vuln.Source] {
+		case report.ReasonScanCutShort:
 			scheduled[i].carried = true
+		case report.ReasonAdvisoryTimeLimit:
+			scheduled[i].capped = true
 		}
 	}
 	return scheduled

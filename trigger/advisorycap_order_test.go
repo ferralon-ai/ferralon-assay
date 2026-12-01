@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ferralon-ai/ferralon-assay/artifact"
 	"github.com/ferralon-ai/ferralon-assay/assessment"
 	"github.com/ferralon-ai/ferralon-assay/pipeline"
 	"github.com/ferralon-ai/ferralon-assay/plugin"
@@ -202,8 +203,21 @@ func TestCVEWatch_CappedRetryLast(t *testing.T) {
 	checkCappedNote(t, res.Report, false)
 }
 
+// ctxStage is an analyze stage that runs until its context ends and returns why, as a plugin-backed
+// stage killed at the limit does. None of today's analyze stages does so for an advisory
+// disqualification settled (they skip it), so the test adds one to reach the limit there.
+type ctxStage struct{}
+
+func (ctxStage) Name() string              { return "ctx_stage" }
+func (ctxStage) Status() assessment.Status { return assessment.StatusAnalysis }
+func (ctxStage) Run(ctx context.Context, _ *assessment.Assessment, _ artifact.Store) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 // TestBaseline_AdvisoryTimeLimitKeepsDisqualified: an advisory disqualification settled keeps its
-// disqualified row when the limit fires in its later stages; one it did not settle is capped.
+// disqualified result when the limit fires in a later stage that fails on it; one it did not settle
+// is capped.
 func TestBaseline_AdvisoryTimeLimitKeepsDisqualified(t *testing.T) {
 	analysis, cancel := context.WithCancelCause(context.Background())
 	t.Cleanup(func() { cancel(nil) })
@@ -212,12 +226,20 @@ func TestBaseline_AdvisoryTimeLimitKeepsDisqualified(t *testing.T) {
 		pipeline.WithPlugin(refutingGoPlugin{inventory: plugin.Complete()}),
 		pipeline.WithAdvisorySource(disqualifiableSource{}),
 	}
-	rep := runPasses(t, passAdvisories("GO-D-1", "GO-A-1"), opts, WithAdvisoryTimeLimit(analysis, time.Nanosecond))
-	rows := rowsByID(rep)
-	if got := rows["GO-D-1"]; len(got) != 1 || got[0].Verdict != report.VerdictDisqualified {
-		t.Errorf("GO-D-1 rows = %+v, want one disqualified", got)
+	limited := WithAdvisoryTimeLimit(analysis, time.Millisecond)
+	passes := newAdvisoryPasses(limited, requestsFor(passAdvisories("GO-D-1", "GO-A-1"), assessment.CodebaseRef{Repo: "r", Revision: "main"}), opts)
+	t.Cleanup(passes.close)
+	passes.analyze = append(slices.Clone(passes.analyze), ctxStage{})
+
+	store, id, stopped, err := passes.assess(0)
+	if err != nil || stopped || store == nil {
+		t.Fatalf("GO-D-1: store %v, stopped %v, err %v; want its settled store", store != nil, stopped, err)
 	}
-	if got := rows["GO-A-1"]; len(got) != 1 || got[0].UndeterminedReason != report.ReasonAdvisoryTimeLimit {
-		t.Errorf("GO-A-1 rows = %+v, want one advisory_time_limit", got)
+	if !pipeline.SettledByDisqualification(store, id) {
+		t.Error("GO-D-1: the store returned is not settled by disqualification")
+	}
+	_, _, stopped, err = passes.assess(1)
+	if limit, ok := cappedBy(err); !ok || stopped || limit != time.Millisecond {
+		t.Errorf("GO-A-1: stopped %v, err %v; want capped at 1ms", stopped, err)
 	}
 }

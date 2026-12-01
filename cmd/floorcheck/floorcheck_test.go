@@ -34,6 +34,18 @@ const (
 	undetC       = `{"advisory":{"id":"GO-9","source":"osv"},"verdict":"undetermined","undetermined_reason":"package_version_unresolved","evidence":{}}`
 	cutShort     = `{"advisory":{"id":"GO-10","source":"osv"},"verdict":"undetermined","undetermined_reason":"scan_cut_short","evidence":{}}`
 	cutShortNote = `{"reason":"scan_cut_short","detail":"1 of 4 advisories were not assessed: the scan reached its 22m limit"}`
+	// disqNoBasisIntake is an intake disqualification as scanners through v0.6.0 wrote it: no basis,
+	// the grounds only in the detail line. disqNoBasisCatchAll is a disqualification with no basis
+	// and the scanner's line for a reason code it does not recognise.
+	disqNoBasisIntake   = `{"advisory":{"id":"GO-12","source":"osv"},"verdict":"disqualified","evidence":{"detail":"` + intakeLine + `"}}`
+	disqNoBasisCatchAll = `{"advisory":{"id":"GO-13","source":"osv"},"verdict":"disqualified","evidence":{"detail":"` + catchAllLine + `"}}`
+)
+
+// intakeLine is the scanner's ecosystem-mismatch line; catchAllLine is its line for a
+// disqualification reason code it does not recognise (trigger's disqualDetail, default arm).
+const (
+	intakeLine   = "the advisory targets a different ecosystem than this codebase; no version or symbol comparison was performed"
+	catchAllLine = "disqualified on an axis that is neither a version nor a symbol comparison; neither comparison was performed"
 )
 
 func intp(i int) *int { return &i }
@@ -54,30 +66,34 @@ func kinds(fs []Failure) []string {
 
 func TestGroundsOf(t *testing.T) {
 	for _, tc := range []struct {
-		v     report.Verdict
-		basis verdict.NonExploitableBasis
-		want  grounds
+		v      report.Verdict
+		basis  verdict.NonExploitableBasis
+		detail string
+		want   grounds
 	}{
-		{report.VerdictNotExploitable, verdict.BasisSymbolUnreachable, groundsPresent},
-		{report.VerdictNotExploitable, verdict.BasisSymbolAbsent, groundsPresent},
-		{report.VerdictNotExploitable, verdict.BasisVersionNotAffected, groundsPresent},
-		{report.VerdictNotExploitable, verdict.BasisStaticRefutation, groundsPresent},
-		{report.VerdictNotExploitable, verdict.BasisNone, groundsMissing},
-		{report.VerdictNotExploitable, "looked_hard", groundsMissing},
-		{report.VerdictDisqualified, verdict.BasisVersionNotAffected, groundsPresent},
-		{report.VerdictDisqualified, verdict.BasisSymbolAbsent, groundsPresent},
-		{report.VerdictDisqualified, verdict.BasisNone, groundsUnverifiable},
-		{report.VerdictDisqualified, verdict.BasisAdvisoryEcosystemMismatch, groundsUnverifiable},
-		{report.VerdictDisqualified, verdict.BasisNoManifestEntry, groundsUnverifiable},
-		{report.VerdictNotExploitable, verdict.BasisNoManifestEntry, groundsMissing},
-		{report.VerdictDisqualified, verdict.BasisStaticRefutation, groundsMissing},
-		{report.VerdictReachableCandidate, verdict.BasisNone, groundsNotChecked},
-		{report.VerdictUndetermined, verdict.BasisNone, groundsNotChecked},
-		{report.VerdictMaliciousPresent, verdict.BasisNone, groundsNotChecked},
+		{report.VerdictNotExploitable, verdict.BasisSymbolUnreachable, "", groundsPresent},
+		{report.VerdictNotExploitable, verdict.BasisSymbolAbsent, "", groundsPresent},
+		{report.VerdictNotExploitable, verdict.BasisVersionNotAffected, "", groundsPresent},
+		{report.VerdictNotExploitable, verdict.BasisStaticRefutation, "", groundsPresent},
+		{report.VerdictNotExploitable, verdict.BasisNone, "", groundsMissing},
+		{report.VerdictNotExploitable, "looked_hard", "", groundsMissing},
+		{report.VerdictDisqualified, verdict.BasisVersionNotAffected, "", groundsPresent},
+		{report.VerdictDisqualified, verdict.BasisSymbolAbsent, "", groundsPresent},
+		{report.VerdictDisqualified, verdict.BasisNone, intakeLine, groundsUnverifiable},
+		{report.VerdictDisqualified, verdict.BasisNone, intakeLine + " (per osv)", groundsUnverifiable},
+		{report.VerdictDisqualified, verdict.BasisNone, catchAllLine, groundsMissing},
+		{report.VerdictDisqualified, verdict.BasisNone, "", groundsMissing},
+		{report.VerdictDisqualified, verdict.BasisAdvisoryEcosystemMismatch, "", groundsUnverifiable},
+		{report.VerdictDisqualified, verdict.BasisNoManifestEntry, "", groundsUnverifiable},
+		{report.VerdictNotExploitable, verdict.BasisNoManifestEntry, "", groundsMissing},
+		{report.VerdictDisqualified, verdict.BasisStaticRefutation, "", groundsMissing},
+		{report.VerdictReachableCandidate, verdict.BasisNone, "", groundsNotChecked},
+		{report.VerdictUndetermined, verdict.BasisNone, "", groundsNotChecked},
+		{report.VerdictMaliciousPresent, verdict.BasisNone, "", groundsNotChecked},
 	} {
-		f := report.AdvisoryFinding{Verdict: tc.v, Evidence: report.EvidenceSummary{Basis: tc.basis}}
+		f := report.AdvisoryFinding{Verdict: tc.v, Evidence: report.EvidenceSummary{Basis: tc.basis, Detail: tc.detail}}
 		if got := groundsOf(f); got != tc.want {
-			t.Errorf("%s/%q: grounds = %d, want %d", tc.v, tc.basis, got, tc.want)
+			t.Errorf("%s/%q/%q: grounds = %d, want %d", tc.v, tc.basis, tc.detail, got, tc.want)
 		}
 	}
 }
@@ -102,6 +118,10 @@ func TestEvaluate(t *testing.T) {
 		{name: "disqualified with a version basis passes", sr: withReport(ok(), reportJSON(disqVersion, "")), pass: true},
 		{name: "disqualified on an intake basis is unverifiable, not failed", sr: withReport(ok(), reportJSON(disqIntake, "")),
 			pass: true, unverifiable: []string{"GO-5"}},
+		{name: "disqualified with no basis and an intake line is unverifiable, not failed", sr: withReport(ok(), reportJSON(disqNoBasisIntake, "")),
+			pass: true, unverifiable: []string{"GO-12"}},
+		{name: "disqualified with no basis and any other line is a malformed report", sr: withReport(ok(), reportJSON(disqNoBasisCatchAll, "")),
+			kinds: []string{KindMalformed}},
 		{name: "disqualified on a refutation basis is a malformed report", sr: withReport(ok(), reportJSON(disqStatic, "")),
 			kinds: []string{KindMalformed}},
 		{name: "undetermined is counted with its reason", sr: withReport(ok(), reportJSON(undetA+","+undetC+","+undetB, "")),
@@ -143,6 +163,26 @@ func TestEvaluate(t *testing.T) {
 				t.Errorf("truncated = %v, want %v", res.ScanTruncated, tc.truncated)
 			}
 		})
+	}
+}
+
+// TestAssessReport_EmptyBasisDisqualified: past the decoder, an empty-basis disqualification is
+// failed as ungrounded_disqualified unless its detail is an intake line, which is only counted.
+func TestAssessReport_EmptyBasisDisqualified(t *testing.T) {
+	disq := func(id, detail string) report.AdvisoryFinding {
+		return report.AdvisoryFinding{Advisory: report.Advisory{ID: id}, Verdict: report.VerdictDisqualified,
+			Evidence: report.EvidenceSummary{Detail: detail}}
+	}
+	var res RepoResult
+	assessReport(&res, report.Report{Advisories: []report.AdvisoryFinding{disq("GO-12", intakeLine), disq("GO-13", catchAllLine)}})
+	if got := strings.Join(kinds(res.Failures), ","); got != KindUngroundedDisq {
+		t.Fatalf("failure kinds = %q, want %q", got, KindUngroundedDisq)
+	}
+	if got := strings.Join(res.Failures[0].Findings, ","); got != "GO-13" {
+		t.Errorf("findings = %q, want GO-13", got)
+	}
+	if got := strings.Join(res.Unverifiable, ","); got != "GO-12" {
+		t.Errorf("unverifiable = %q, want GO-12", got)
 	}
 }
 

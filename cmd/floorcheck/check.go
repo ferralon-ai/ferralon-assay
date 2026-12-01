@@ -95,9 +95,9 @@ type RepoResult struct {
 	// alias set: a finding filed under several ids (PYSEC, CVE, GHSA) counts once. Each entry is
 	// the set's ids, sorted, joined by " / ".
 	Qualified []string `json:"qualified,omitempty"`
-	// Unverifiable names the disqualified findings whose report carries no version or symbol basis
-	// to check. They are counted, never failed: an intake disqualification records that no
-	// comparison was made.
+	// Unverifiable names the intake disqualifications: disqualified findings with an intake basis,
+	// or no basis and an intake detail line, so no version or symbol basis to check. They are
+	// counted, never failed: an intake disqualification records that no comparison was made.
 	Unverifiable []string  `json:"unverifiable,omitempty"`
 	Pass         bool      `json:"pass"`
 	Failures     []Failure `json:"failures,omitempty"`
@@ -139,7 +139,7 @@ const (
 	groundsPresent
 	// groundsMissing: a refutation with no basis, or a basis that cannot ground its verdict.
 	groundsMissing
-	// groundsUnverifiable: a disqualification whose report records no version or symbol basis.
+	// groundsUnverifiable: an intake disqualification, which records that no comparison ran.
 	groundsUnverifiable
 )
 
@@ -151,8 +151,16 @@ const (
 //   - not_exploitable needs one of the four refutation bases (verdict.NonExploitableBasis).
 //   - disqualified on the version or symbol axis carries that axis's basis
 //     (version_not_in_affected_range, vulnerable_symbol_absent); one with an intake basis
-//     (advisory_ecosystem_mismatch, no_manifest_entry), or none in an older report, made no
-//     comparison and has nothing to check; any other basis cannot ground a disqualification.
+//     (advisory_ecosystem_mismatch, no_manifest_entry) made no comparison and has nothing to
+//     check; any other basis cannot ground a disqualification.
+//   - disqualified with no basis is unverifiable only when its detail is one of the scanner's
+//     intake lines (report.DisqualBasisFromDetail), which is how scanners through v0.6.0 wrote an
+//     intake disqualification. Any other empty-basis disqualification, the scanner's catch-all
+//     for a reason code it does not recognise included, names no grounds and is missing them.
+//
+// Through decodeReport an empty basis never reaches here: report.Upgrade restores the intake basis
+// from an intake line, and Validate rejects every other empty-basis disqualification, so the
+// repository fails as malformed_report. The empty-basis arm keeps groundsOf right on its own.
 func groundsOf(f report.AdvisoryFinding) grounds {
 	switch f.Verdict {
 	case report.VerdictNotExploitable:
@@ -167,10 +175,15 @@ func groundsOf(f report.AdvisoryFinding) grounds {
 		switch f.Evidence.Basis {
 		case verdict.BasisVersionNotAffected, verdict.BasisSymbolAbsent:
 			return groundsPresent
-		case verdict.BasisNone, verdict.BasisAdvisoryEcosystemMismatch, verdict.BasisNoManifestEntry:
-			// No basis (an older report) or an intake basis: no comparison ran, so there is
-			// nothing to check.
+		case verdict.BasisAdvisoryEcosystemMismatch, verdict.BasisNoManifestEntry:
+			// An intake basis: no comparison ran, so there is nothing to check.
 			return groundsUnverifiable
+		case verdict.BasisNone:
+			// Only an intake line marks an empty basis as an intake disqualification.
+			if report.DisqualBasisFromDetail(f.Evidence.Detail).IsIntake() {
+				return groundsUnverifiable
+			}
+			return groundsMissing
 		default:
 			return groundsMissing
 		}

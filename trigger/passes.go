@@ -3,6 +3,7 @@ package trigger
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/ferralon-ai/ferralon-assay/artifact"
@@ -83,8 +84,22 @@ func newAdvisoryPasses(analysis context.Context, reqs []assessment.Request, opts
 	}
 	go func() {
 		defer close(p.done)
+		warmed := false
 		for i, req := range reqs {
 			settleWithin(first, req, settle, items[i])
+			// The work the scan's Go advisories share is done once, under the scan's context so no
+			// advisory's time limit cuts it short, before the first advisory that reads it is
+			// analysed. It reads that advisory's settled build.
+			if s := items[i]; !warmed && !s.stopped && s.err == nil && !s.settled {
+				start := time.Now()
+				out := pipeline.WarmGoRunCache(first, s.store, s.id, req, reqs[i+1:], opts...)
+				if warmed = out.Done; warmed {
+					log.Printf("trigger: warm_run_cache: %s (%s)", out.Detail, time.Since(start).Round(time.Millisecond))
+				}
+				if out.Ran {
+					observePhase(analysis, "warm", start)
+				}
+			}
 			close(items[i].ready)
 		}
 		if f, ok := analysis.Value(passesDoneKey{}).(func()); ok {

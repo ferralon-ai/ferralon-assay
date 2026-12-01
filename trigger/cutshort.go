@@ -17,12 +17,14 @@ import (
 
 // analysisOr is the context a run's analysis half runs under: the request's Analysis context, or
 // ctx when the caller set none. Every advisory of the run assesses one checked-out tree, so it
-// carries one nested-module walk for them all (pipeline.WithNestedModuleMemo).
+// carries one nested-module walk for them all (pipeline.WithNestedModuleMemo), and marks itself as the
+// scan's context (plugin.WithScanContext), so work the advisories share outlives one advisory's time
+// limit.
 func analysisOr(analysis, ctx context.Context) context.Context {
 	if analysis == nil {
 		analysis = ctx
 	}
-	return pipeline.WithNestedModuleMemo(analysis)
+	return plugin.WithScanContext(pipeline.WithNestedModuleMemo(analysis))
 }
 
 // scanOptions is opts with one inventory memo for the scan that calls it, so the advisories of a

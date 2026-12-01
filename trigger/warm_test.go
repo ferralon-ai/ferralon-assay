@@ -176,6 +176,32 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 	})
 }
 
+// TestBaseline_ScanContextEndsWithRun pins that a run ends its scan's context when it returns, so
+// work scoped to the scan (plugin.ScanScoped) does not outlive the run, while the caller's own
+// analysis context stays live.
+func TestBaseline_ScanContextEndsWithRun(t *testing.T) {
+	h := newWarmHarness(t)
+	var scoped context.Context
+	h.fakeWarm(t, func(ctx context.Context, _ string) {
+		var cancel context.CancelFunc
+		scoped, cancel = plugin.ScanScoped(ctx)
+		t.Cleanup(cancel)
+	}, func(string) pipeline.WarmOutcome { return pipeline.WarmOutcome{Done: true, Ran: true} })
+	h.run(t, "GO-A-1")
+	if scoped == nil {
+		t.Fatal("the warm did not run")
+	}
+	// ScanScoped ends its context from an AfterFunc, so the end may land just after the return.
+	select {
+	case <-scoped.Done():
+	case <-time.After(5 * time.Second):
+		t.Error("work scoped to the scan outlived the run")
+	}
+	if err := h.analysis.Err(); err != nil {
+		t.Errorf("the caller's analysis context ended: %v", err)
+	}
+}
+
 func countOf(xs []string, x string) int {
 	n := 0
 	for _, v := range xs {

@@ -23,6 +23,10 @@ import (
 // fresh decode of its JSON encoding, so no two callers share a slice or map. Every assessment reads
 // the run's whole call graph, and decoding it again for each one dominates a large scan, so
 // SharedCallGraph hands the wrapper's callers one decode of it, behind a read-only CallGraphView.
+//
+// Under a scan's context (WithScanContext), a memoized operation runs under that context rather than
+// its first caller's, so one advisory's time limit cannot keep the answer from the scan's other
+// advisories.
 func Memoize(p LanguagePlugin) LanguagePlugin {
 	if p == nil {
 		return nil
@@ -84,22 +88,14 @@ func fill[Req, Res any](ctx context.Context, m *memoPlugin, op string, req Req, 
 			call = &memoCall{done: make(chan struct{})}
 			m.calls[key] = call
 			m.mu.Unlock()
+			if HasScanContext(ctx) {
+				return fillDetached(ctx, m, key, call, req, run)
+			}
 
 			// Deferred so a panicking plugin call still releases its waiters, which then retry.
-			defer func() {
-				if !call.ok {
-					m.mu.Lock()
-					delete(m.calls, key)
-					m.mu.Unlock()
-				}
-				close(call.done)
-			}()
+			defer m.settle(key, call)
 			res, err = run(ctx, req)
-			if err == nil {
-				if payload, mErr := json.Marshal(res); mErr == nil {
-					call.payload, call.ok = payload, true
-				}
-			}
+			call.store(res, err)
 			return call, res, true, err
 		}
 		m.mu.Unlock()
@@ -113,6 +109,61 @@ func fill[Req, Res any](ctx context.Context, m *memoPlugin, op string, req Req, 
 			return call, res, false, nil
 		}
 	}
+}
+
+// fillDetached runs op for call under the scan's context rather than ctx, so the answer every
+// advisory shares is stored even when the advisory that asked first runs out of time; that caller
+// stops waiting when ctx ends, and the next one waits for the same run.
+func fillDetached[Req, Res any](ctx context.Context, m *memoPlugin, key string, call *memoCall, req Req, run func(context.Context, Req) (Res, error)) (*memoCall, Res, bool, error) {
+	var (
+		res      Res
+		err      error
+		panicked any
+	)
+	finished := make(chan struct{})
+	go func() {
+		defer m.settle(key, call)
+		scoped, cancel := ScanScoped(ctx)
+		defer cancel()
+		defer func() {
+			// The panic is the caller's while it waits; once it has left, the run stores nothing
+			// and the next caller retries.
+			panicked = recover()
+			close(finished)
+		}()
+		res, err = run(scoped, req)
+		call.store(res, err)
+	}()
+	select {
+	case <-finished:
+		if panicked != nil {
+			panic(panicked)
+		}
+		return call, res, true, err
+	case <-ctx.Done():
+		var zero Res
+		return nil, zero, false, ctx.Err()
+	}
+}
+
+// store keeps res as call's answer when the run succeeded.
+func (call *memoCall) store(res any, err error) {
+	if err != nil {
+		return
+	}
+	if payload, mErr := json.Marshal(res); mErr == nil {
+		call.payload, call.ok = payload, true
+	}
+}
+
+// settle releases call's waiters, dropping the entry first when it holds no answer so they retry.
+func (m *memoPlugin) settle(key string, call *memoCall) {
+	if !call.ok {
+		m.mu.Lock()
+		delete(m.calls, key)
+		m.mu.Unlock()
+	}
+	close(call.done)
 }
 
 func (m *memoPlugin) Language() string { return m.inner.Language() }

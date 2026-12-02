@@ -135,14 +135,17 @@ func newAdvisoryPasses(analysis context.Context, reqs []assessment.Request, opts
 // has no more candidates.
 func (p *advisoryPasses) runWarm(ctx context.Context, items []*stagedAssessment, reqs []assessment.Request, opts []pipeline.AssessOption) {
 	w := p.warm
-	defer close(w.done)
 	next := 0
 	release := func(upTo int) {
 		for ; next < upTo; next++ {
 			close(items[next].warmed)
 		}
 	}
-	defer func() { release(len(items)) }()
+	// Done before release, so an advisory the end of the warm lets through sees it finished.
+	defer func() {
+		close(w.done)
+		release(len(items))
+	}()
 	for i := range w.candidates {
 		if ctx.Err() != nil {
 			return

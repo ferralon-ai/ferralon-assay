@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/ferralon-ai/ferralon-assay/plugin"
@@ -336,5 +338,99 @@ func TestRunCacheDirEnvReachesTheAnalyzer(t *testing.T) {
 				t.Errorf("cache entries = %v, want %d", got, tc.entries)
 			}
 		})
+	}
+}
+
+// buildKeyedEntries is the run-cache entries in dir the warm stores, each by name with its file.
+func buildKeyedEntries(t *testing.T, dir string) map[string]os.FileInfo {
+	t.Helper()
+	des, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]os.FileInfo{}
+	for _, de := range des {
+		n := de.Name()
+		if i := strings.LastIndex(n, "-"); i < 0 || !slices.Contains([]string{"callgraph", "index", "ingress"}, n[:i]) {
+			continue
+		}
+		fi, err := os.Stat(filepath.Join(dir, n))
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[n] = fi
+	}
+	return out
+}
+
+// TestWarmRunCacheKeyParityOverTheWire pins, over the protocol the host speaks and with the run
+// cache reaching the analyzer the way the host passes it, that every advisory op after a warm finds
+// the warm's call graph, index and ingress entries: none is replaced and none is added, whatever
+// the advisory's own request fields hold.
+func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
+	dir := fixtureDir(t)
+	advisories := func() {
+		for _, adv := range []struct {
+			vulnID, purl, symbol string
+			strict               bool
+			env                  map[string]string
+		}{
+			{"PYSEC-2099-1", "pkg:pypi/deepdiff", "deepdiff.delta.Delta", false, nil},
+			{"PYSEC-2099-2", "pkg:pypi/deepdiff@8.0.1", "deepdiff.Delta", true, map[string]string{"python_version": "3.9"}},
+			{"PYSEC-2099-3", "", "local_python_executor.evaluate_python_code", false, nil},
+		} {
+			for _, req := range []plugin.Request{
+				{Op: plugin.OpResolveSymbols, ResolveSymbols: &plugin.ResolveSymbolsRequest{BuildDir: dir, GoWork: "go.work", PURL: adv.purl, AdvisorySymbols: []string{adv.symbol},
+					VulnID: adv.vulnID, TargetEnv: adv.env, Package: "deepdiff", PackageVersions: []string{"8.0.1"}, DependencyCache: "/deps/" + adv.vulnID}},
+				{Op: plugin.OpIndexSymbols, IndexSymbols: &plugin.IndexSymbolsRequest{BuildDir: dir, GoWork: "go.work"}},
+				{Op: plugin.OpFindIngresses, FindIngresses: &plugin.FindIngressesRequest{BuildDir: dir, GoWork: "go.work"}},
+				{Op: plugin.OpCallGraph, CallGraph: &plugin.CallGraphRequest{BuildDir: dir, GoWork: "go.work", Algorithm: "cha", DependencyCache: "/deps/" + adv.vulnID, Strict: adv.strict}},
+				{Op: plugin.OpReachability, Reachability: &plugin.ReachabilityRequest{BuildDir: dir, VulnID: adv.vulnID, Symbols: []string{adv.symbol}, Package: "deepdiff",
+					TargetEnv: adv.env, DependencyCache: "/deps/" + adv.vulnID, LibraryEntrypoints: &plugin.LibraryEntrypoints{}, Strict: adv.strict}},
+				{Op: plugin.OpComputeTaint, ComputeTaint: &plugin.ComputeTaintRequest{BuildDir: dir, Sinks: []string{adv.symbol}, Strict: adv.strict}},
+			} {
+				roundTrip(t, req)
+			}
+		}
+	}
+
+	coldCache := t.TempDir()
+	t.Setenv("ASSAY_PY_RUN_CACHE_DIR", coldCache)
+	advisories()
+	cold := buildKeyedEntries(t, coldCache)
+	if len(cold) != 3 {
+		t.Fatalf("cold advisories store %v, want a callgraph, index and ingress entry; the fixture no longer exercises them", cold)
+	}
+
+	cache := t.TempDir()
+	t.Setenv("ASSAY_PY_RUN_CACHE_DIR", cache)
+	resp := roundTrip(t, plugin.Request{Op: plugin.OpWarmRunCache, WarmRunCache: &plugin.WarmRunCacheRequest{BuildDir: dir}})
+	if resp.WarmRunCache == nil || len(resp.WarmRunCache.Steps) != 3 {
+		t.Fatalf("warm response = %+v, want three steps", resp.WarmRunCache)
+	}
+	for _, s := range resp.WarmRunCache.Steps {
+		if s.Outcome != plugin.WarmStored {
+			t.Errorf("step %s = %s %s, want stored", s.Kind, s.Outcome, s.Detail)
+		}
+	}
+	warmed := buildKeyedEntries(t, cache)
+	if len(warmed) != 3 {
+		t.Fatalf("the warm stored %v, want a callgraph, index and ingress entry", warmed)
+	}
+	for n := range cold {
+		if _, ok := warmed[n]; !ok {
+			t.Errorf("cold advisories store %s, which the warm did not", n)
+		}
+	}
+
+	advisories()
+	for n, fi := range buildKeyedEntries(t, cache) {
+		was, ok := warmed[n]
+		switch {
+		case !ok:
+			t.Errorf("an advisory op stored %s after the warm", n)
+		case !os.SameFile(was, fi):
+			t.Errorf("an advisory op replaced the warm's %s", n)
+		}
 	}
 }

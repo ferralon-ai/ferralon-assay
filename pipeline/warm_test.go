@@ -2,6 +2,11 @@ package pipeline
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -197,6 +202,9 @@ func TestWarmRunCacheSkips(t *testing.T) {
 		return store
 	}
 	goAdvisory := assessment.Request{Vulnerability: assessment.VulnRef{ID: "GO-2024-0001"}}
+	pyAdvisory := assessment.Request{Vulnerability: assessment.VulnRef{ID: "PYSEC-2024-1"}}
+	noBuildDir := artifact.NewMemStore()
+	putJSON(t, noBuildDir, caseID, artifact.TypeInventory, map[string]string{"language": "python"})
 	tests := []struct {
 		name     string
 		store    *artifact.MemStore
@@ -212,6 +220,8 @@ func TestWarmRunCacheSkips(t *testing.T) {
 		{name: "dotnet build", store: inventory("dotnet"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no warm for a dotnet build"},
 		{name: "not a Go advisory", store: inventory("go"), req: assessment.Request{Vulnerability: assessment.VulnRef{ID: "CVE-2024-0001"}}, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, want: "skipped: not a Go advisory"},
 		{name: "no warm operation", store: inventory("go"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.Memoize(plugin.StubPlugin{}))}, wantDone: true, want: "skipped: the plugin has no warm operation"},
+		{name: "python, no warm operation", store: inventory("python"), req: pyAdvisory, opts: []AssessOption{WithPlugin(plugin.Memoize(plugin.StubPlugin{}))}, wantDone: true, want: "skipped: the plugin has no warm operation"},
+		{name: "python, no build dir", store: noBuildDir, req: pyAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no Python build"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -220,5 +230,47 @@ func TestWarmRunCacheSkips(t *testing.T) {
 				t.Errorf("WarmRunCache = %+v, want done %v, not ran, %q", got, tt.wantDone, tt.want)
 			}
 		})
+	}
+}
+
+// TestWarmRunCachePython pins that a Python build is warmed for any advisory, through the Python
+// client, with the inventory's build dir, the one the analysis stages read the build from.
+func TestWarmRunCachePython(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as the stand-in plugin binary")
+	}
+	const caseID = "c1"
+	build := t.TempDir()
+	store := artifact.NewMemStore()
+	putJSON(t, store, caseID, artifact.TypeInventory, map[string]string{"language": "python", "build_dir": build})
+
+	seen := filepath.Join(t.TempDir(), "request.json")
+	bin := filepath.Join(t.TempDir(), "assay-plugin-python")
+	script := fmt.Sprintf("#!/bin/sh\ncat >'%s'\nprintf '%%s\\n' '{\"protocol\":\"%s\",\"warm_run_cache\":{\"steps\":[{\"kind\":\"callgraph\",\"outcome\":\"stored\"}]}}'\n", seen, plugin.ProtocolVersion)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p, err := plugin.NewPythonPlugin(plugin.WithPythonBinaryPath(bin), plugin.WithPythonRunCacheDir(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := WarmRunCache(context.Background(), store, caseID, assessment.Request{Vulnerability: assessment.VulnRef{ID: "CVE-2024-0001"}}, nil, WithPlugin(plugin.Memoize(p)))
+	if want := (WarmOutcome{Done: true, Ran: true, Detail: "Python build: callgraph=stored"}); got != want {
+		t.Errorf("WarmRunCache = %+v, want %+v", got, want)
+	}
+	b, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var req plugin.Request
+	if err := json.Unmarshal(b, &req); err != nil {
+		t.Fatalf("decode %s: %v", b, err)
+	}
+	if req.Op != plugin.OpWarmRunCache || req.WarmRunCache == nil || req.WarmRunCache.BuildDir != build {
+		t.Errorf("request = %s, want %s with build dir %s", b, plugin.OpWarmRunCache, build)
+	}
+	if dir, err := InventoryBuildDir(store, caseID); err != nil || dir != build {
+		t.Errorf("InventoryBuildDir = %q, %v; the stages read a different build than the warm", dir, err)
 	}
 }

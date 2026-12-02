@@ -186,18 +186,25 @@ func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
 // TestWarmRunCacheBeatsAdvisoryLimit pins what the warm is for: an advisory whose time limit is
 // shorter than the build-keyed work it needs gets no result on its own, and gets one once the warm,
 // run without that limit, has stored the work. The host enforces the limit by killing the plugin
-// process; the test abandons the call at the limit in its place.
+// process; here build-keyed work is longer than any limit, so the test abandons the call as soon as
+// the advisory starts it, with no wall clock to race.
 func TestWarmRunCacheBeatsAdvisoryLimit(t *testing.T) {
-	const run, limit = time.Second, 500 * time.Millisecond
 	dir := writeTree(t, warmTree)
+	var exceeded, release chan struct{}
 	onRunCacheCompute = func(kind string) {
-		if slices.Contains(warmedKinds, kind) {
-			time.Sleep(run)
+		if exceeded != nil && slices.Contains(warmedKinds, kind) {
+			select {
+			case exceeded <- struct{}{}:
+			default:
+			}
+			<-release
 		}
 	}
 	t.Cleanup(func() { onRunCacheCompute = nil })
 
 	limited := func(ctx context.Context) bool {
+		exceeded, release = make(chan struct{}, 1), make(chan struct{})
+		defer func() { exceeded = nil }()
 		done := make(chan error, 1)
 		go func() {
 			_, err := ResolveDependencySymbols(ctx, plugin.ResolveSymbolsRequest{BuildDir: dir, PURL: "pkg:pypi/pyjwt", AdvisorySymbols: []string{"jwt.encode"}})
@@ -209,7 +216,8 @@ func TestWarmRunCacheBeatsAdvisoryLimit(t *testing.T) {
 				t.Fatalf("ResolveDependencySymbols: %v", err)
 			}
 			return true
-		case <-time.After(limit):
+		case <-exceeded:
+			close(release)
 			<-done
 			return false
 		}

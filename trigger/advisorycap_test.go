@@ -333,3 +333,68 @@ func TestBaseline_AdvisoryTimeLimitCapsSiblingInstance(t *testing.T) {
 		})
 	}
 }
+
+// TestWithAdvisoryTimeLimitAfter pins that the per-advisory limit counts from when start closes:
+// an analysis is not stopped while start is open, however long that is, and is stopped at the limit
+// once start closes.
+func TestWithAdvisoryTimeLimitAfter(t *testing.T) {
+	const limit = 100 * time.Millisecond
+	analysis := WithAdvisoryTimeLimit(context.Background(), limit)
+	tests := []struct {
+		name string
+		// openFor is how long start stays open; negative closes it before the call.
+		openFor time.Duration
+	}{
+		{name: "start already closed", openFor: -1},
+		{name: "start closes after the limit would have passed", openFor: 3 * limit},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			start := make(chan struct{})
+			if tc.openFor < 0 {
+				close(start)
+			}
+			began := time.Now()
+			capped, release := withAdvisoryTimeLimitAfter(analysis, start)
+			defer release()
+			if tc.openFor > 0 {
+				select {
+				case <-capped.Done():
+					t.Fatalf("stopped after %s with start still open: %v", time.Since(began), context.Cause(capped))
+				case <-time.After(tc.openFor):
+				}
+				close(start)
+			}
+			closed := time.Now()
+			select {
+			case <-capped.Done():
+			case <-time.After(10 * limit):
+				t.Fatal("not stopped at the limit after start closed")
+			}
+			if !hitLimit(capped) {
+				t.Errorf("cause = %v, want the advisory time limit", context.Cause(capped))
+			}
+			if d := time.Since(closed); d < limit {
+				t.Errorf("stopped %s after start closed, want at least %s", d, limit)
+			}
+		})
+	}
+
+	t.Run("released before start closes", func(t *testing.T) {
+		start := make(chan struct{})
+		capped, release := withAdvisoryTimeLimitAfter(analysis, start)
+		release()
+		<-capped.Done()
+		if hitLimit(capped) {
+			t.Error("a released analysis reads as capped")
+		}
+	})
+
+	t.Run("no limit", func(t *testing.T) {
+		capped, release := withAdvisoryTimeLimitAfter(context.Background(), make(chan struct{}))
+		defer release()
+		if capped != context.Background() {
+			t.Error("an analysis with no limit got a derived context")
+		}
+	})
+}

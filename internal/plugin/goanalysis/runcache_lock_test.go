@@ -5,6 +5,7 @@ package goanalysis
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -85,5 +86,55 @@ func TestRunCachedComputesOnceAcrossCallers(t *testing.T) {
 				t.Errorf("waiter got %q, want the entry", got)
 			}
 		})
+	}
+}
+
+// TestReconcileCallGraphComputesOnceAcrossCallers pins that reconcileCallGraph, written outside
+// runCached, takes its lock too: a caller asking for a graph another is building waits for that build
+// and reads its entry, rather than loading the program a second time.
+func TestReconcileCallGraphComputesOnceAcrossCallers(t *testing.T) {
+	dir, fixture := summaryFixture(t)
+	ctx := WithRunCacheDir(context.Background(), t.TempDir())
+	var loads atomic.Int32
+	started, release := make(chan struct{}), make(chan struct{})
+	var wg sync.WaitGroup
+	var held reconcileGraph
+	var heldErr error
+	wg.Go(func() {
+		held, heldErr = reconcileCallGraph(ctx, dir, nil, func() (*LoadResult, error) {
+			loads.Add(1)
+			close(started)
+			<-release
+			return fixture()
+		})
+	})
+	<-started
+	var got reconcileGraph
+	var err error
+	waited := make(chan struct{})
+	go func() {
+		defer close(waited)
+		got, err = reconcileCallGraph(ctx, dir, nil, func() (*LoadResult, error) {
+			loads.Add(1)
+			return fixture()
+		})
+	}()
+	time.Sleep(4 * runCacheLockPoll)
+	select {
+	case <-waited:
+		t.Fatal("waiter returned while the holder was building")
+	default:
+	}
+	close(release)
+	wg.Wait()
+	<-waited
+	if heldErr != nil || err != nil {
+		t.Fatalf("holder err = %v, waiter err = %v", heldErr, err)
+	}
+	if n := loads.Load(); n != 1 {
+		t.Errorf("program loads = %d, want 1", n)
+	}
+	if !reflect.DeepEqual(got, held) {
+		t.Errorf("waiter graph = %+v, want the holder's %+v", got, held)
 	}
 }

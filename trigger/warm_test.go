@@ -93,9 +93,8 @@ func (h *warmHarness) warmCalls() []warmCall {
 }
 
 // TestBaseline_GoRunCacheWarm pins how a scan warms the Go run cache: once, for the first advisory
-// disqualification does not settle, under the scan's context and not the advisory's limit, finished
-// before that advisory's analysis; a stop while it runs cuts short only the advisories waiting on
-// it, and the first pass goes on settling meanwhile.
+// disqualification does not settle, under the scan's context and not the advisory's limit, while the
+// advisories' analysis goes on; a stop while it runs ends it with the scan.
 func TestBaseline_GoRunCacheWarm(t *testing.T) {
 	const (
 		ne  = report.VerdictNotExploitable
@@ -104,16 +103,27 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 	)
 	done := func(string) pipeline.WarmOutcome { return pipeline.WarmOutcome{Done: true, Ran: true} }
 
-	t.Run("once before the first unsettled advisory", func(t *testing.T) {
+	// The warm holds until both unsettled advisories are analysed, or 2s: analysis that waited for
+	// the warm would never reach them.
+	t.Run("once, alongside the analysis", func(t *testing.T) {
 		h := newWarmHarness(t)
-		h.fakeWarm(t, func(context.Context, string) { time.Sleep(50 * time.Millisecond) }, done)
+		h.fakeWarm(t, func(ctx context.Context, _ string) {
+			deadline := time.After(2 * time.Second)
+			for !slices.Contains(h.calls.order(), "GO-A-2") {
+				select {
+				case <-deadline:
+					return
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+		}, done)
 		rep := h.run(t, "GO-D-1", "GO-A-1", "GO-D-2", "GO-A-2")
 		checkCutShort(t, rep, map[string]report.Verdict{"GO-D-1": dq, "GO-A-1": ne, "GO-D-2": dq, "GO-A-2": ne}, "")
 		want := []warmCall{{id: "GO-A-1", deadline: false, scan: true}}
 		if got := h.warmCalls(); !slices.Equal(got, want) {
 			t.Errorf("warm calls = %+v, want %+v", got, want)
 		}
-		wantOrder := []string{"warm:GO-A-1", "warmed:GO-A-1", "warm-reported", "GO-A-1", "GO-A-2"}
+		wantOrder := []string{"warm:GO-A-1", "GO-A-1", "GO-A-2", "warmed:GO-A-1", "warm-reported"}
 		if got := h.calls.order(); !slices.Equal(got, wantOrder) {
 			t.Errorf("calls = %v, want %v", got, wantOrder)
 		}
@@ -139,10 +149,6 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 		if want := []string{"GO-A-1", "GO-A-2"}; !slices.Equal(ids, want) {
 			t.Errorf("warmed for %v, want %v", ids, want)
 		}
-		order := h.calls.order()
-		if i, j := slices.Index(order, "warmed:GO-A-2"), slices.Index(order, "GO-A-2"); i < 0 || j < i {
-			t.Errorf("calls = %v, want GO-A-2's warm finished before its analysis", order)
-		}
 	})
 
 	t.Run("not run when every advisory settles", func(t *testing.T) {
@@ -155,23 +161,27 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 		}
 	})
 
-	// The warm holds until the first pass has settled every advisory, or 2s, then stops the scan:
-	// a first pass that waited for the warm never settles the advisories behind it.
-	t.Run("a stop during the warm keeps what the first pass settled", func(t *testing.T) {
+	// The warm stops the scan once GO-A-1 is analysed, or after 2s, and holds until the stop reaches
+	// it: the warm ends with the scan, and an advisory not analysed by then is cut short.
+	t.Run("a stop during the warm ends it with the scan", func(t *testing.T) {
 		h := newWarmHarness(t)
+		var stopped bool
 		h.fakeWarm(t, func(ctx context.Context, _ string) {
-			select {
-			case <-h.settled:
-			case <-time.After(2 * time.Second):
+			deadline := time.After(2 * time.Second)
+			for !slices.Contains(h.calls.order(), "GO-A-1") {
+				select {
+				case <-deadline:
+					return
+				case <-time.After(5 * time.Millisecond):
+				}
 			}
 			h.stop(errTestStop)
 			<-ctx.Done()
+			stopped = true
 		}, done)
-		rep := h.run(t, "GO-A-1", "GO-D-1", "GO-A-2", "GO-D-2")
-		checkCutShort(t, rep, map[string]report.Verdict{"GO-A-1": und, "GO-D-1": dq, "GO-A-2": und, "GO-D-2": dq},
-			"2 of 4 advisories were not assessed: test stop")
-		if got := h.calls.order(); slices.Contains(got, "GO-A-1") || slices.Contains(got, "GO-A-2") {
-			t.Errorf("calls = %v, want no analysis after the stop", got)
+		h.run(t, "GO-A-1", "GO-D-1", "GO-A-2")
+		if !stopped {
+			t.Errorf("calls = %v, want the warm to end with the scan's stop", h.calls.order())
 		}
 	})
 }

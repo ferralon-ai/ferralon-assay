@@ -23,16 +23,17 @@ import (
 // would start it, because the first pass has done only the settle stages of advisories 0..i by then
 // and they are all that precede it serially. A scan that stops at any time T has therefore settled
 // every advisory the first pass reached by T, and analysed every advisory a serial pass had finished
-// by T, up to the contention the goroutines put on the machine and the wait for the warm below. Each
+// by T, up to the contention the goroutines, the warm's among them, put on the machine. Each
 // stage still runs once per advisory, in the order assess runs them, so a scan that never stops
 // builds the Report assess builds.
 //
-// The one wait the second pass takes is for the scan's warm of the Go run cache
-// (pipeline.WarmGoRunCache). The first pass hands it each advisory it does not settle, and the warm
-// runs on a goroutine of its own, under the scan's context, from the first of them until one is an
-// advisory it warms for. The analysis of that advisory and of every advisory after it waits until
-// the warm finishes or the scan stops; the first pass keeps settling meanwhile, so a scan that stops
-// during the warm keeps every advisory the first pass disqualified by then.
+// Alongside both runs the scan's warm of the Go run cache (pipeline.WarmGoRunCache). The first pass
+// hands it each advisory it does not settle, and the warm runs on a goroutine of its own, under the
+// scan's context, from the first of them until one is an advisory it warms for. The second pass does
+// not wait for it: an advisory whose analysis reads an entry the warm is computing waits for that
+// entry alone, through the run cache's lock, and one that reads none goes on. An advisory's time
+// limit starts once the warm has finished (withAdvisoryTimeLimitAfter), so no advisory is stopped
+// for the time it spent on the warm's entries, which no single advisory pays for.
 //
 // The goroutines share the checkout's reads and the plugin: plugin.Memoize, InventoryMemo and the
 // nested-module memo are guarded by mutexes, and every other input is read-only. Neither the first
@@ -77,8 +78,6 @@ type stagedAssessment struct {
 	// stopped is whether the scan stopped before or during the first pass.
 	stopped bool
 	err     error
-	// warmed is closed once the scan's warm no longer holds back this advisory's analysis.
-	warmed chan struct{}
 }
 
 // passesDoneKey carries a function the first pass calls when it has finished with every advisory.
@@ -107,7 +106,7 @@ func newAdvisoryPasses(analysis context.Context, reqs []assessment.Request, opts
 	}
 	items := make([]*stagedAssessment, len(reqs))
 	for i, req := range reqs {
-		items[i] = &stagedAssessment{ready: make(chan struct{}), warmed: make(chan struct{}), vuln: req.Vulnerability}
+		items[i] = &stagedAssessment{ready: make(chan struct{}), vuln: req.Vulnerability}
 		p.staged[i] = items[i]
 	}
 	go p.runWarm(first, items, reqs, opts)
@@ -130,19 +129,10 @@ func newAdvisoryPasses(analysis context.Context, reqs []assessment.Request, opts
 
 // runWarm warms the Go run cache the scan's advisories share, once, under the scan's context so no
 // advisory's time limit cuts it short. Each candidate is tried in turn until the warm is done with
-// one (pipeline.WarmOutcome.Done); it reads that advisory's settled build. Every advisory up to the
-// one being tried waits for it, and all of them are released when the warm is done or the first pass
-// has no more candidates.
+// one (pipeline.WarmOutcome.Done); it reads that advisory's settled build.
 func (p *advisoryPasses) runWarm(ctx context.Context, items []*stagedAssessment, reqs []assessment.Request, opts []pipeline.AssessOption) {
 	w := p.warm
 	defer close(w.done)
-	next := 0
-	release := func(upTo int) {
-		for ; next < upTo; next++ {
-			close(items[next].warmed)
-		}
-	}
-	defer func() { release(len(items)) }()
 	for i := range w.candidates {
 		if ctx.Err() != nil {
 			return
@@ -156,7 +146,6 @@ func (p *advisoryPasses) runWarm(ctx context.Context, items []*stagedAssessment,
 			log.Printf("trigger: warm_run_cache: %s (%s)", out.Detail, time.Since(start).Round(time.Millisecond))
 			return
 		}
-		release(i + 1)
 	}
 }
 
@@ -227,10 +216,10 @@ func (p *advisoryPasses) settledStore(i int) (artifact.Store, string) {
 //
 // An advisory the first pass disqualified keeps its result when the scan has since stopped: nothing
 // the later stages would add is read, and the stop cannot have touched work that finished before it.
-// Every other advisory the scan stopped before finishing is stopped, one stopped while its analysis
-// waited for the scan's warm included.
+// Every other advisory the scan stopped before finishing is stopped.
 //
-// The analysis runs under the per-advisory time limit analysis carries (WithAdvisoryTimeLimit). An
+// The analysis runs under the per-advisory time limit analysis carries (WithAdvisoryTimeLimit),
+// counted from when the scan's warm finished if it started before then. An
 // advisory not disqualified whose analysis runs past it returns a cappedError, its result discarded
 // as a stopped one is, and the scan goes on to the next. A disqualified advisory keeps its result
 // when the limit fires, as it does when the scan stops.
@@ -247,12 +236,6 @@ func (p *advisoryPasses) assess(i int) (artifact.Store, string, bool, error) {
 		}
 		return nil, "", false, s.err
 	}
-	if !s.settled {
-		select {
-		case <-s.warmed:
-		case <-p.analysis.Done():
-		}
-	}
 	p.reportWarm()
 	if p.analysis.Err() != nil {
 		if !s.settled {
@@ -262,7 +245,7 @@ func (p *advisoryPasses) assess(i int) (artifact.Store, string, bool, error) {
 		return s.store, s.id, false, nil
 	}
 	start := time.Now()
-	capped, release := withAdvisoryTimeLimit(p.analysis)
+	capped, release := withAdvisoryTimeLimitAfter(p.analysis, p.warm.done)
 	err := pipeline.NewOrchestrator(s.assessments, s.store, p.analyze, pipeline.ResumingRun()).Run(capped, s.id)
 	hit := hitLimit(capped)
 	release()

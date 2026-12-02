@@ -48,6 +48,36 @@ func withAdvisoryTimeLimit(analysis context.Context) (context.Context, context.C
 	return context.WithTimeoutCause(analysis, limit, errAdvisoryTimeLimit)
 }
 
+// withAdvisoryTimeLimitAfter is withAdvisoryTimeLimit with the limit counted from when start is
+// closed, or from now when it already is. Until then the analysis runs bounded by analysis alone.
+func withAdvisoryTimeLimitAfter(analysis context.Context, start <-chan struct{}) (context.Context, context.CancelFunc) {
+	select {
+	case <-start:
+		return withAdvisoryTimeLimit(analysis)
+	default:
+	}
+	limit := advisoryTimeLimit(analysis)
+	if limit <= 0 {
+		return analysis, func() {}
+	}
+	capped, cancel := context.WithCancelCause(analysis)
+	go func() {
+		select {
+		case <-start:
+		case <-capped.Done():
+			return
+		}
+		t := time.NewTimer(limit)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			cancel(errAdvisoryTimeLimit)
+		case <-capped.Done():
+		}
+	}()
+	return capped, func() { cancel(context.Canceled) }
+}
+
 // cappedError reports an advisory whose analysis ran past the per-advisory time limit. Its
 // analysis is discarded, as a stopped scan's is.
 type cappedError struct {

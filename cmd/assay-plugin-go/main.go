@@ -31,7 +31,7 @@ const envRunCacheDir = brand.EnvPrefix + "_GO_RUN_CACHE_DIR"
 
 // envLockWaitMarker carries the lock-wait marker the host sets for this subprocess's call (see
 // plugin.WithLockWaitMarker); empty or unset, none is kept.
-const envLockWaitMarker = brand.EnvPrefix + "_GO_LOCK_WAIT_MARKER"
+const envLockWaitMarker = goanalysis.LockWaitMarkerEnv
 
 func main() {
 	// This process analyzes one module under the workspace the host resolved for its build and
@@ -42,19 +42,24 @@ func main() {
 	// once at entry as well, so anything in-process that reads the environment directly is
 	// workspace-blind rather than bound to whatever go.work encloses the plugin. The environment as
 	// it was still carries the build's toolchain settings, under which the manifest resolves it.
-	ctx := goanalysis.WithBuildEnviron(context.Background(), os.Environ())
+	ctx := analyzerContext(context.Background())
+	ctx = goanalysis.WithBuildEnviron(ctx, os.Environ())
 	_ = os.Setenv("GOWORK", "off")
 	applyMemoryLimit()
-	if err := run(analyzerContext(ctx), os.Stdin, os.Stdout); err != nil {
+	if err := run(ctx, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
 // analyzerContext hands the analyzer the run cache directory and lock-wait marker the host set for
-// this subprocess.
+// this subprocess, and takes the marker out of the environment. The marker differs per advisory,
+// and the analyzer keys its run cache entries on its environment, so left in it would give every
+// advisory its own keys and share nothing. It must run before the environment is read for anything
+// else.
 func analyzerContext(ctx context.Context) context.Context {
 	ctx = goanalysis.WithLockWaitMarker(ctx, os.Getenv(envLockWaitMarker))
+	_ = os.Unsetenv(envLockWaitMarker)
 	return goanalysis.WithRunCacheDir(ctx, os.Getenv(envRunCacheDir))
 }
 

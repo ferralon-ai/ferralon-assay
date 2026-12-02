@@ -10,8 +10,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/ferralon-ai/ferralon-assay/internal/brand"
 )
 
 type runCacheDirKey struct{}
@@ -33,6 +37,19 @@ func RunCacheDir(ctx context.Context) string {
 }
 
 type lockWaitMarkerKey struct{}
+
+// LockWaitMarkerEnv is the environment variable the host hands each plugin call its lock-wait
+// marker in (plugin.WithLockWaitMarker).
+const LockWaitMarkerEnv = brand.EnvPrefix + "_GO_LOCK_WAIT_MARKER"
+
+// withoutLockWaitMarker returns env less any LockWaitMarkerEnv entry. The marker differs per
+// advisory, so an environment that carried it into a run cache key would give every advisory its
+// own keys and share nothing.
+func withoutLockWaitMarker(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		return strings.HasPrefix(kv, LockWaitMarkerEnv+"=")
+	})
+}
 
 // WithLockWaitMarker returns ctx carrying path, the file a wait on another process's compute of a
 // run cache entry creates when it starts and removes when it ends (see plugin.WithLockWaitMarker).

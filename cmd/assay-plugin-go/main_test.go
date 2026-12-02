@@ -228,12 +228,21 @@ func TestAnalyzerContextCarriesRunCacheDir(t *testing.T) {
 }
 
 // TestAnalyzerContextCarriesLockWaitMarker pins the same for the lock-wait marker
-// plugin.WithLockWaitMarker sets.
+// plugin.WithLockWaitMarker sets, and that the marker leaves the environment: it differs per
+// advisory, and a run cache key derived from an environment that carried it would differ too.
 func TestAnalyzerContextCarriesLockWaitMarker(t *testing.T) {
 	for _, path := range []string{"/tmp/lock-wait", ""} {
 		t.Setenv("ASSAY_GO_LOCK_WAIT_MARKER", path)
 		if got := goanalysis.LockWaitMarker(analyzerContext(context.Background())); got != path {
 			t.Errorf("lock-wait marker = %q, want %q", got, path)
+		}
+		if v, ok := os.LookupEnv("ASSAY_GO_LOCK_WAIT_MARKER"); ok {
+			t.Errorf("ASSAY_GO_LOCK_WAIT_MARKER is still set to %q after analyzerContext", v)
+		}
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "ASSAY_GO_LOCK_WAIT_MARKER=") {
+				t.Errorf("environment still carries %q", kv)
+			}
 		}
 	}
 }

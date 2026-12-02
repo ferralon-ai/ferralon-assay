@@ -112,7 +112,8 @@ affecting a package it could not fetch, or one it cannot tie to the packages it 
 shows as *Exposure assessment incomplete* (`undetermined`, reason `dependency_not_fetched`), and the
 next `cve-watch` run assesses it again, even when OSV reports nothing new. So does an advisory that
 run left `undetermined`, as a `not_exploitable` verdict on a package it did fetch is left
-`undetermined` while any package went unread. While a registry still serves nothing, the next run counts toward the 3-run limit too. A
+`undetermined` while any package went unread. While a registry still serves nothing, the next run
+counts toward the 3-run limit too. A
 run with `dependency-code: off` stops the reassessment: its verdicts are the ones a scan without
 dependency code reaches. The job summary names the registry
 and the fix when a token is missing or refused, or the cursor is held or stalled; the Report and

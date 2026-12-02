@@ -187,9 +187,9 @@ func TestDependencyAcquisitionCutOffByScanEnd(t *testing.T) {
 	}
 }
 
-// TestWarmGoRunCacheSkips pins when the warm leaves the plugin alone, and whether a later advisory
-// of the scan may still warm.
-func TestWarmGoRunCacheSkips(t *testing.T) {
+// TestWarmRunCacheSkips pins when the warm leaves the plugin alone, per lane, and whether a later
+// advisory of the scan may still warm.
+func TestWarmRunCacheSkips(t *testing.T) {
 	const caseID = "c1"
 	inventory := func(language string) *artifact.MemStore {
 		store := artifact.NewMemStore()
@@ -206,16 +206,18 @@ func TestWarmGoRunCacheSkips(t *testing.T) {
 		want     string
 	}{
 		{name: "no plugin", store: inventory("go"), req: goAdvisory, wantDone: true, want: "skipped: no plugin"},
-		{name: "not a Go build", store: inventory("javascript"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: not a Go build"},
-		{name: "no build", store: artifact.NewMemStore(), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: not a Go build"},
+		{name: "no build", store: artifact.NewMemStore(), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no build"},
+		{name: "js build", store: inventory("js"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no warm for a js build"},
+		{name: "java build", store: inventory("java"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no warm for a java build"},
+		{name: "dotnet build", store: inventory("dotnet"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no warm for a dotnet build"},
 		{name: "not a Go advisory", store: inventory("go"), req: assessment.Request{Vulnerability: assessment.VulnRef{ID: "CVE-2024-0001"}}, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, want: "skipped: not a Go advisory"},
 		{name: "no warm operation", store: inventory("go"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.Memoize(plugin.StubPlugin{}))}, wantDone: true, want: "skipped: the plugin has no warm operation"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := WarmGoRunCache(context.Background(), tt.store, caseID, tt.req, nil, tt.opts...)
+			got := WarmRunCache(context.Background(), tt.store, caseID, tt.req, nil, tt.opts...)
 			if got.Done != tt.wantDone || got.Ran || got.Detail != tt.want {
-				t.Errorf("WarmGoRunCache = %+v, want done %v, not ran, %q", got, tt.wantDone, tt.want)
+				t.Errorf("WarmRunCache = %+v, want done %v, not ran, %q", got, tt.wantDone, tt.want)
 			}
 		})
 	}

@@ -3,7 +3,6 @@ package pipeline
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/ferralon-ai/ferralon-assay/artifact"
@@ -25,12 +24,12 @@ type WarmOutcome struct {
 //
 // store and caseID are req's first pass (SplitAssessStages' settle stages): the warm reads
 // that advisory's build from its inventory, as reachability_ingress does, rather than resolve the
-// inventory again. rest is the scan's advisories after it; their GO- ids are read by advisory intake
-// alone. A caller hands it the first advisory the first pass did not settle, in order, until Done.
+// inventory again. A caller hands it the first advisory the first pass did not settle, in order,
+// until Done.
 //
 // It never fails: an entry the warm does not store is computed by the advisory that reads it, as
 // without the warm.
-func WarmGoRunCache(ctx context.Context, store artifact.Store, caseID string, req assessment.Request, rest []assessment.Request, opts ...AssessOption) WarmOutcome {
+func WarmGoRunCache(ctx context.Context, store artifact.Store, caseID string, req assessment.Request, opts ...AssessOption) WarmOutcome {
 	cfg := &AssessConfig{}
 	for _, o := range opts {
 		o(cfg)
@@ -45,26 +44,9 @@ func WarmGoRunCache(ctx context.Context, store artifact.Store, caseID string, re
 	if err != nil || buildDir == "" {
 		return WarmOutcome{Done: true, Detail: "skipped: no Go build"}
 	}
-	matchID := govulnMatchID(store, caseID, req.Vulnerability.ID)
-	if !isGoAdvisory(store, caseID, matchID) {
+	if !isGoAdvisory(store, caseID, govulnMatchID(store, caseID, req.Vulnerability.ID)) {
 		return WarmOutcome{Detail: "skipped: not a Go advisory"}
 	}
-	vulnIDs := []string{matchID}
-	intake := advisoryIntake{src: cfg.Source}
-	for _, r := range rest {
-		if ctx.Err() != nil {
-			return WarmOutcome{Done: true, Detail: "stopped: " + ctx.Err().Error()}
-		}
-		assessments, s := assessment.NewMemStore(), artifact.NewMemStore()
-		a, err := assessments.Create(r)
-		if err != nil || intake.Run(ctx, a, s) != nil {
-			continue
-		}
-		if id := govulnMatchID(s, a.ID, r.Vulnerability.ID); isGoAdvisory(s, a.ID, id) && !slices.Contains(vulnIDs, id) {
-			vulnIDs = append(vulnIDs, id)
-		}
-	}
-
 	goWork, err := InventoryGoWorkspace(store, caseID)
 	if err != nil {
 		return WarmOutcome{Done: true, Detail: "skipped: " + err.Error()}
@@ -82,7 +64,6 @@ func WarmGoRunCache(ctx context.Context, store artifact.Store, caseID string, re
 		GoToolchainFloor:   inventoryGoFloor(store, caseID),
 		LibraryEntrypoints: entrypoints,
 		Strict:             cfg.Strict,
-		VulnIDs:            vulnIDs,
 	})
 	switch {
 	case !supported:
@@ -98,7 +79,7 @@ func WarmGoRunCache(ctx context.Context, store artifact.Store, caseID string, re
 		}
 		steps = append(steps, step)
 	}
-	return WarmOutcome{Done: true, Ran: true, Detail: fmt.Sprintf("%d Go advisories: %s", len(vulnIDs), strings.Join(steps, ", "))}
+	return WarmOutcome{Done: true, Ran: true, Detail: fmt.Sprintf("%s", strings.Join(steps, ", "))}
 }
 
 // isGoAdvisory reports whether the advisory intake read for caseID is one govulncheck can report:

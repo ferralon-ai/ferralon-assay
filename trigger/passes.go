@@ -151,7 +151,7 @@ func (p *advisoryPasses) runWarm(ctx context.Context, items []*stagedAssessment,
 			return
 		}
 		start := time.Now()
-		out := warmGoRunCache(ctx, items[i].store, items[i].id, reqs[i], reqs[i+1:], opts...)
+		out := warmGoRunCache(ctx, items[i].store, items[i].id, reqs[i], opts...)
 		if out.Ran {
 			w.ran, w.elapsed = true, time.Since(start)
 		}

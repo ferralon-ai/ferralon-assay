@@ -57,7 +57,7 @@ func (h *warmHarness) fakeWarm(t *testing.T, hold func(ctx context.Context, id s
 	t.Helper()
 	prev := warmGoRunCache
 	t.Cleanup(func() { warmGoRunCache = prev })
-	warmGoRunCache = func(ctx context.Context, _ artifact.Store, _ string, req assessment.Request, _ []assessment.Request, _ ...pipeline.AssessOption) pipeline.WarmOutcome {
+	warmGoRunCache = func(ctx context.Context, _ artifact.Store, _ string, req assessment.Request, _ ...pipeline.AssessOption) pipeline.WarmOutcome {
 		_, deadline := ctx.Deadline()
 		h.mu.Lock()
 		h.warms = append(h.warms, warmCall{id: req.Vulnerability.ID, deadline: deadline, scan: plugin.HasScanContext(ctx)})

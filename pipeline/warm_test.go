@@ -213,7 +213,7 @@ func TestWarmGoRunCacheSkips(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := WarmGoRunCache(context.Background(), tt.store, caseID, tt.req, nil, tt.opts...)
+			got := WarmGoRunCache(context.Background(), tt.store, caseID, tt.req, tt.opts...)
 			if got.Done != tt.wantDone || got.Ran || got.Detail != tt.want {
 				t.Errorf("WarmGoRunCache = %+v, want done %v, not ran, %q", got, tt.wantDone, tt.want)
 			}

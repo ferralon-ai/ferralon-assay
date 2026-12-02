@@ -2,12 +2,10 @@ package goanalysis
 
 import (
 	"context"
-	"errors"
 	"os"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ferralon-ai/ferralon-assay/plugin"
 )
@@ -43,8 +41,7 @@ var warmCases = []warmCase{
 		},
 	},
 	{
-		// As "left-out file", in a build that ships no program, so the warm's program view stops before
-		// it reads the engine and only the leftout gate stores it.
+		// As "left-out file", in a build that ships no program.
 		name: "left-out file, no program",
 		tree: map[string]string{
 			"go.mod":              "module example.com/m\n\ngo 1.22\n\nrequire example.com/vulnmod v0.0.0\n\nreplace example.com/vulnmod => ./_vulnmod\n",
@@ -70,8 +67,9 @@ var warmCases = []warmCase{
 	},
 }
 
-// notWarmed is the kinds WarmRunCache leaves to the advisory, each one go command.
-var notWarmed = []string{"modlist-", "goflagsblock-", "moddownload-", "forkresolve-", "sourceimports-"}
+// notWarmed is the kinds WarmRunCache leaves to the advisory: those its own findings call for, and
+// those that cost one go command each.
+var notWarmed = []string{"govulncheck-programs-", "leftout-", "taint-", "modlist-", "goflagsblock-", "moddownload-", "forkresolve-", "sourceimports-"}
 
 func (c warmCase) entrypoints(t *testing.T) *plugin.LibraryEntrypoints {
 	t.Helper()
@@ -164,7 +162,7 @@ func TestWarmRunCacheKeyParity(t *testing.T) {
 			warmDir := t.TempDir()
 			warm := WithRunCacheDir(context.Background(), warmDir)
 			seedGovulncheck(t, warm, dir)
-			res, err := WarmRunCache(warm, plugin.WarmRunCacheRequest{BuildDir: dir, LibraryEntrypoints: entry, VulnIDs: []string{warmVulnID, "GO-2099-9999"}})
+			res, err := WarmRunCache(warm, plugin.WarmRunCacheRequest{BuildDir: dir, LibraryEntrypoints: entry})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -198,21 +196,18 @@ func TestWarmRunCacheKeyParity(t *testing.T) {
 					t.Errorf("a cold advisory stores %s, which the warm did not", n)
 				}
 			}
-			for _, kind := range []string{"govulncheck", "reconcile", "symbolindex", "taint", "leftout", "govulncheck-programs"} {
+			for _, kind := range []string{"govulncheck", "reconcile", "symbolindex"} {
 				if hasKind(coldEntries, kind) && !hasKind(warmed, kind) {
 					t.Errorf("the warm stored no %s entry", kind)
 				}
-			}
-			if tc.programViewRuns && !hasKind(warmed, "govulncheck-programs") {
-				t.Error("the warm did not run the program view the advisory runs")
 			}
 		})
 	}
 }
 
-// TestWarmRunCacheFailureStoresNothing pins that a warm step that fails stores no entry, and the
-// advisory's own op then computes it as it would have without the warm.
-func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
+// TestWarmRunCacheLeavesAdvisoryEntries pins that the warm runs no program view and stores none of
+// the entries an advisory's own findings call for: the advisory computes its program view, once.
+func TestWarmRunCacheLeavesAdvisoryEntries(t *testing.T) {
 	tc := warmCases[2]
 	dir := writeTree(t, tc.tree)
 	entry := tc.entrypoints(t)
@@ -220,63 +215,36 @@ func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
 	ctx := WithRunCacheDir(context.Background(), cacheDir)
 	seedGovulncheck(t, ctx, dir)
 
-	stubProgramStream(t, func() ([]byte, error) { return nil, errors.New("killed") })
-	if _, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: dir, LibraryEntrypoints: entry, VulnIDs: []string{warmVulnID}}); err != nil {
-		t.Fatal(err)
-	}
-	if hasKind(warmEntries(t, cacheDir), "govulncheck-programs") {
-		t.Fatal("a failed program run left an entry")
-	}
-
 	runs := 0
 	stubProgramStream(t, func() ([]byte, error) {
 		runs++
 		return []byte(warmStream), nil
 	})
-	res := advisoryOps(t, ctx, dir, entry)
-	if runs != 1 || !hasKind(warmEntries(t, cacheDir), "govulncheck-programs") || res.ProgramView == nil {
-		t.Errorf("the advisory ran the program view %d times (view %+v); want it computed and stored once", runs, res.ProgramView)
+	res, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: dir, LibraryEntrypoints: entry})
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-// TestWarmRunCacheBeatsAdvisoryLimit pins what the warm is for: an advisory whose time limit is
-// shorter than the shared work it needs gets no program view on its own, and gets the one an
-// unlimited advisory gets once the warm, run without that limit, has stored the work.
-func TestWarmRunCacheBeatsAdvisoryLimit(t *testing.T) {
-	const run, limit = 3 * time.Second, 1500 * time.Millisecond
-	stubProgramStream(t, nil)
-	programStream = func(ctx context.Context, _ string, _, _ []string) ([]byte, error) {
-		select {
-		case <-time.After(run):
-			return []byte(warmStream), nil
-		case <-ctx.Done():
-			return nil, ctx.Err()
+	var kinds []string
+	for _, s := range res.Steps {
+		kinds = append(kinds, s.Kind)
+		if s.Detail == "" {
+			t.Errorf("step %s carries no duration", s.Kind)
 		}
 	}
-	tc := warmCases[2]
-	dir := writeTree(t, tc.tree)
-	entry := tc.entrypoints(t)
-	limited := func(ctx context.Context) plugin.ReachabilityResult {
-		ctx, cancel := context.WithTimeout(ctx, limit)
-		defer cancel()
-		res, err := Reachability(ctx, plugin.ReachabilityRequest{BuildDir: dir, VulnID: warmVulnID, LibraryEntrypoints: entry})
-		if err != nil {
-			t.Fatalf("Reachability: %v", err)
-		}
-		return res
+	if want := []string{"symbolindex", "govulncheck", "reconcile", "entryroots"}; !slices.Equal(kinds, want) {
+		t.Errorf("steps = %q, want %q", kinds, want)
 	}
-
-	for _, warmed := range []bool{false, true} {
-		ctx := WithRunCacheDir(context.Background(), t.TempDir())
-		seedGovulncheck(t, ctx, dir)
-		if warmed {
-			if _, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: dir, LibraryEntrypoints: entry, VulnIDs: []string{warmVulnID}}); err != nil {
-				t.Fatal(err)
-			}
+	warmed := warmEntries(t, cacheDir)
+	for _, kind := range []string{"govulncheck-programs", "leftout", "taint"} {
+		if hasKind(warmed, kind) {
+			t.Errorf("the warm stored a %s entry", kind)
 		}
-		if got := limited(ctx).ProgramView != nil; got != warmed {
-			t.Errorf("warmed %v: the limited advisory has a program view = %v, want %v", warmed, got, warmed)
-		}
+	}
+	if runs != 0 {
+		t.Fatalf("the warm ran the program view %d times", runs)
+	}
+	if got := advisoryOps(t, ctx, dir, entry); runs != 1 || got.ProgramView == nil {
+		t.Errorf("the advisory ran the program view %d times (view %+v); want it computed once", runs, got.ProgramView)
 	}
 }
 

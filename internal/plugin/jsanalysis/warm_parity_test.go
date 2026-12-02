@@ -1,0 +1,237 @@
+package jsanalysis
+
+import (
+	"context"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+
+	"github.com/ferralon-ai/ferralon-assay/plugin"
+)
+
+// warmedKinds is the run-cache entries a call-graph build stores: the graph, and the install
+// surfaces its dependency layout reads.
+var warmedKinds = []string{"callgraph", "installsurfaces"}
+
+// warmAdvisory is one advisory's call-graph reads, every per-advisory request field set to that
+// advisory's value, so a field that reached a call-graph key would miss the warm.
+type warmAdvisory struct {
+	vulnID, purl, pkg, symbol, sink, algorithm, goWork string
+	versions                                           []string
+	targetEnv                                          map[string]string
+	entry                                              *plugin.LibraryEntrypoints
+}
+
+var warmAdvisories = []warmAdvisory{
+	{vulnID: "GHSA-0000-0000-0001", purl: "pkg:npm/qs@6.7.0", pkg: "pkg:npm/qs@6.7.0", symbol: "qs.parse", sink: "qs.parse"},
+	{vulnID: "GHSA-0000-0000-0002", purl: "pkg:npm/body-parser", symbol: "body-parser.urlencoded", sink: "urlencoded", algorithm: "cha", goWork: "go.work",
+		versions: []string{"1.19.0"}, targetEnv: map[string]string{"node": "18"}, entry: &plugin.LibraryEntrypoints{Mode: plugin.LibraryEntrypointsAuto}},
+}
+
+// warmScan is the scan-wide settings an advisory's call-graph reads are keyed by besides the build
+// and its dependency cache.
+type warmScan struct {
+	name     string
+	strict   bool
+	override *plugin.EntryOverride
+}
+
+func warmScans(t *testing.T) []warmScan {
+	t.Helper()
+	overrides, err := plugin.ParseEntryOverrides("!js:bin:tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := overrides[plugin.EntryLaneJS]
+	return []warmScan{{name: "plain"}, {name: "strict", strict: true}, {name: "override, strict", strict: true, override: &o}}
+}
+
+// run runs a's ops in the order a scan does: symbol mapping, then reachability's shared call graph,
+// Reachability and ComputeTaint.
+func (a warmAdvisory) run(t *testing.T, ctx context.Context, dir, depCache string, scan warmScan) {
+	t.Helper()
+	ops := []struct {
+		name string
+		do   func() error
+	}{
+		{"ResolveDependencySymbols", func() error {
+			_, err := ResolveDependencySymbols(ctx, plugin.ResolveSymbolsRequest{BuildDir: dir, GoWork: a.goWork, VulnID: a.vulnID, PURL: a.purl, AdvisorySymbols: []string{a.symbol},
+				TargetEnv: a.targetEnv, Package: a.pkg, PackageVersions: a.versions, DependencyCache: depCache})
+			return err
+		}},
+		{"CallGraph", func() error {
+			_, err := CallGraph(ctx, plugin.CallGraphRequest{BuildDir: dir, GoWork: a.goWork, Algorithm: a.algorithm, DependencyCache: depCache, Strict: scan.strict})
+			return err
+		}},
+		{"Reachability", func() error {
+			_, err := Reachability(ctx, plugin.ReachabilityRequest{BuildDir: dir, GoWork: a.goWork, VulnID: a.vulnID, Symbols: []string{a.sink}, Package: a.pkg, TargetEnv: a.targetEnv,
+				DependencyCache: depCache, LibraryEntrypoints: a.entry, EntryOverride: scan.override, Strict: scan.strict})
+			return err
+		}},
+		{"ComputeTaint", func() error {
+			_, err := ComputeTaint(ctx, plugin.ComputeTaintRequest{BuildDir: dir, GoWork: a.goWork, Sinks: []string{a.sink}, DependencyCache: depCache, Strict: scan.strict})
+			return err
+		}},
+	}
+	for _, op := range ops {
+		if err := op.do(); err != nil {
+			t.Fatalf("%s %s: %v", a.vulnID, op.name, err)
+		}
+	}
+}
+
+// countComputes counts, by kind, the run-cache entries computed from here to the end of the test.
+func countComputes(t *testing.T) map[string]int {
+	t.Helper()
+	got := map[string]int{}
+	onRunCacheCompute = func(kind string) { got[kind]++ }
+	t.Cleanup(func() { onRunCacheCompute = nil })
+	return got
+}
+
+// TestWarmRunCacheKeyParity pins that the warm stores each call graph under the key every
+// advisory's ops read it by, for each combination of the scan-wide settings: after a warm, no
+// advisory computes or stores a call graph, whatever its per-advisory request fields hold, and a
+// cold run of the same advisories stores exactly the graphs the warm does.
+func TestWarmRunCacheKeyParity(t *testing.T) {
+	f := qsFixture(t)
+	depCache := f.diskCache(t)
+	for _, scan := range warmScans(t) {
+		t.Run(scan.name, func(t *testing.T) {
+			cold := countComputes(t)
+			coldDir := t.TempDir()
+			for _, a := range warmAdvisories {
+				a.run(t, WithRunCacheDir(context.Background(), coldDir), f.dir, depCache, scan)
+			}
+			if cold["callgraph"] == 0 {
+				t.Fatal("a cold advisory never computes a call graph; the fixture no longer exercises it")
+			}
+			coldEntries := entriesOf(t, coldDir, warmedKinds)
+
+			warmDir := t.TempDir()
+			ctx := WithRunCacheDir(context.Background(), warmDir)
+			res, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: scan.strict, EntryOverride: scan.override})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, s := range res.Steps {
+				if s.Kind != "callgraph" || s.Outcome != plugin.WarmStored {
+					t.Errorf("step %s = %s %s, want callgraph stored", s.Kind, s.Outcome, s.Detail)
+				}
+			}
+			warmed := entriesOf(t, warmDir, warmedKinds)
+			if !maps.Equal(warmed, coldEntries) {
+				t.Errorf("the warm stores %v, cold advisories %v", slices.Sorted(maps.Keys(warmed)), slices.Sorted(maps.Keys(coldEntries)))
+			}
+
+			counts := countComputes(t)
+			for _, a := range warmAdvisories {
+				a.run(t, ctx, f.dir, depCache, scan)
+			}
+			for _, k := range warmedKinds {
+				if counts[k] != 0 {
+					t.Errorf("after the warm the advisories computed %s %d times, want 0", k, counts[k])
+				}
+			}
+			if after := entriesOf(t, warmDir, warmedKinds); !maps.Equal(after, warmed) {
+				t.Errorf("after the warm the advisories stored %v beyond the warm's %v", slices.Sorted(maps.Keys(after)), slices.Sorted(maps.Keys(warmed)))
+			}
+		})
+	}
+}
+
+// TestWarmRunCacheSteps pins the fills the warm runs for each combination of the scan-wide settings,
+// and that it warms nothing without a dependency cache, where every advisory builds its graph
+// uncached.
+func TestWarmRunCacheSteps(t *testing.T) {
+	f := qsFixture(t)
+	depCache := f.diskCache(t)
+	override := warmScans(t)[2].override
+	for _, tc := range []struct {
+		name      string
+		req       plugin.WarmRunCacheRequest
+		want      []string
+		wantStore int
+	}{
+		{name: "no dependency cache", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, Strict: true, EntryOverride: override}, want: []string{plugin.WarmSkipped}},
+		{name: "plain", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache}, want: []string{plugin.WarmStored}, wantStore: 1},
+		{name: "strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: true}, want: []string{plugin.WarmStored, plugin.WarmStored}, wantStore: 2},
+		{name: "override, strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: true, EntryOverride: override},
+			want: []string{plugin.WarmStored, plugin.WarmStored, plugin.WarmStored}, wantStore: 3},
+		{name: "override, not strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, EntryOverride: override},
+			want: []string{plugin.WarmStored, plugin.WarmStored}, wantStore: 2},
+		{name: "override that removes nothing", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, EntryOverride: &plugin.EntryOverride{Lane: plugin.EntryLaneJS}},
+			want: []string{plugin.WarmStored}, wantStore: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cacheDir := t.TempDir()
+			res, err := WarmRunCache(WithRunCacheDir(context.Background(), cacheDir), tc.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, s := range res.Steps {
+				got = append(got, s.Outcome)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("steps %+v, want outcomes %v", res.Steps, tc.want)
+			}
+			if n := len(entriesOf(t, cacheDir, []string{"callgraph"})); n != tc.wantStore {
+				t.Errorf("stored %d call graphs, want %d", n, tc.wantStore)
+			}
+		})
+	}
+}
+
+// TestWarmRunCacheRefusesOverride pins that the warm refuses an override Reachability would refuse,
+// rather than warm a key no advisory reads.
+func TestWarmRunCacheRefusesOverride(t *testing.T) {
+	ctx := WithRunCacheDir(context.Background(), t.TempDir())
+	if _, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: t.TempDir(), DependencyCache: t.TempDir(), EntryOverride: &plugin.EntryOverride{Lane: plugin.EntryLaneGo}}); err == nil {
+		t.Fatal("want an error for an override of another lane")
+	}
+}
+
+// TestWarmRunCacheFailureStoresNothing pins that a fill that fails stores no entry, so the advisory
+// builds the graph once the build is there.
+func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
+	f := qsFixture(t)
+	depCache := f.diskCache(t)
+	dir := filepath.Join(t.TempDir(), "build")
+	cacheDir := t.TempDir()
+	ctx := WithRunCacheDir(context.Background(), cacheDir)
+
+	res, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: dir, DependencyCache: depCache, Strict: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Steps) != 2 || slices.ContainsFunc(res.Steps, func(s plugin.WarmStep) bool { return s.Outcome != plugin.WarmFailed }) {
+		t.Fatalf("steps %+v: want both fills of a missing build to fail", res.Steps)
+	}
+	if got := entriesOf(t, cacheDir, warmedKinds); len(got) != 0 {
+		t.Fatalf("failed fills left entries %v", got)
+	}
+
+	if err := os.Rename(f.dir, dir); err != nil {
+		t.Fatal(err)
+	}
+	counts := countComputes(t)
+	req := qsAdvisory
+	req.BuildDir, req.DependencyCache = dir, depCache
+	if _, err := ResolveDependencySymbols(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if counts["callgraph"] != 1 || len(entriesOf(t, cacheDir, []string{"callgraph"})) != 1 {
+		t.Errorf("the advisory computed the call graph %d times; want it computed and stored once", counts["callgraph"])
+	}
+}
+
+// TestWarmRunCacheNeedsRunCache pins that a warm without a run cache refuses rather than build what
+// nothing would keep.
+func TestWarmRunCacheNeedsRunCache(t *testing.T) {
+	if _, err := WarmRunCache(context.Background(), plugin.WarmRunCacheRequest{BuildDir: t.TempDir(), DependencyCache: t.TempDir()}); err == nil {
+		t.Fatal("want an error without a run cache")
+	}
+}

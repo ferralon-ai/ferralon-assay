@@ -43,11 +43,15 @@ import (
 const envRunCacheDir = brand.EnvPrefix + "_JS_RUN_CACHE_DIR"
 
 func main() {
-	ctx := jsanalysis.WithRunCacheDir(context.Background(), os.Getenv(envRunCacheDir))
-	if err := run(ctx, os.Stdin, os.Stdout); err != nil {
+	if err := run(analyzerContext(context.Background()), os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// analyzerContext is ctx carrying what the host passes the analyzer on this process's environment.
+func analyzerContext(ctx context.Context) context.Context {
+	return jsanalysis.WithRunCacheDir(ctx, os.Getenv(envRunCacheDir))
 }
 
 // run reads one Request, dispatches, and writes one Response. It returns a non-nil

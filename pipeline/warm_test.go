@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sync"
 	"testing"
@@ -205,6 +206,8 @@ func TestWarmRunCacheSkips(t *testing.T) {
 	pyAdvisory := assessment.Request{Vulnerability: assessment.VulnRef{ID: "PYSEC-2024-1"}}
 	noBuildDir := artifact.NewMemStore()
 	putJSON(t, noBuildDir, caseID, artifact.TypeInventory, map[string]string{"language": "python"})
+	noJSBuildDir := artifact.NewMemStore()
+	putJSON(t, noJSBuildDir, caseID, artifact.TypeInventory, map[string]string{"language": "js"})
 	tests := []struct {
 		name     string
 		store    *artifact.MemStore
@@ -215,7 +218,8 @@ func TestWarmRunCacheSkips(t *testing.T) {
 	}{
 		{name: "no plugin", store: inventory("go"), req: goAdvisory, wantDone: true, want: "skipped: no plugin"},
 		{name: "no build", store: artifact.NewMemStore(), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no build"},
-		{name: "js build", store: inventory("js"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no warm for a js build"},
+		{name: "js, no warm operation", store: inventory("js"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.Memoize(plugin.StubPlugin{}))}, wantDone: true, want: "skipped: the plugin has no warm operation"},
+		{name: "js, no build dir", store: noJSBuildDir, req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no JS build"},
 		{name: "java build", store: inventory("java"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no warm for a java build"},
 		{name: "dotnet build", store: inventory("dotnet"), req: goAdvisory, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, wantDone: true, want: "skipped: no warm for a dotnet build"},
 		{name: "not a Go advisory", store: inventory("go"), req: assessment.Request{Vulnerability: assessment.VulnRef{ID: "CVE-2024-0001"}}, opts: []AssessOption{WithPlugin(plugin.StubPlugin{})}, want: "skipped: not a Go advisory"},
@@ -272,5 +276,95 @@ func TestWarmRunCachePython(t *testing.T) {
 	}
 	if dir, err := InventoryBuildDir(store, caseID); err != nil || dir != build {
 		t.Errorf("InventoryBuildDir = %q, %v; the stages read a different build than the warm", dir, err)
+	}
+}
+
+// TestWarmRunCacheJS pins that a JS build is warmed for any advisory with the arguments its stages
+// read the call graph with: the inventory's build dir, the acquisition's dependency cache (none
+// when it fell back to reading no dependency code), the scan's strict and the reachability stage's
+// entry override.
+func TestWarmRunCacheJS(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as the stand-in plugin binary")
+	}
+	const caseID = "c1"
+	tests := []struct {
+		name           string
+		mode           DependencyCodeMode
+		inventoryFails bool
+		strict         bool
+		entrypoints    string
+		wantCache      bool
+	}{
+		{name: "offline", mode: DependencyCodeOffline, wantCache: true},
+		{name: "fetch, fell back", mode: DependencyCodeFetch, inventoryFails: true},
+		{name: "override, strict", mode: DependencyCodeOffline, strict: true, entrypoints: "!js:bin:tool", wantCache: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			build := t.TempDir()
+			store := artifact.NewMemStore()
+			putJSON(t, store, caseID, artifact.TypeInventory, map[string]string{"language": "js", "build_dir": build, "checkout_root": build})
+
+			inventory := `{"protocol":"` + plugin.ProtocolVersion + `","inventory":{"partiality":{"complete":true},"nodes":[],"edges":[]}}`
+			if tt.inventoryFails {
+				inventory = `{"protocol":"` + plugin.ProtocolVersion + `","error":"inventory failed"}`
+			}
+			seen := filepath.Join(t.TempDir(), "request.json")
+			in := filepath.Join(t.TempDir(), "in.json")
+			bin := filepath.Join(t.TempDir(), "assay-plugin-js")
+			script := fmt.Sprintf("#!/bin/sh\ncat >'%s'\nif grep -q '\"op\":\"%s\"' '%s'; then\n  cp '%s' '%s'\n  printf '%%s\\n' '{\"protocol\":\"%s\",\"warm_run_cache\":{\"steps\":[{\"kind\":\"callgraph\",\"outcome\":\"stored\"}]}}'\nelse\n  printf '%%s\\n' '%s'\nfi\n",
+				in, plugin.OpWarmRunCache, in, in, seen, plugin.ProtocolVersion, inventory)
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			p, err := plugin.NewJSPlugin(plugin.WithJSBinaryPath(bin), plugin.WithJSRunCacheDir(t.TempDir()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			entrypoints, err := plugin.ParseEntryOverrides(tt.entrypoints)
+			if err != nil {
+				t.Fatal(err)
+			}
+			acq := DependencyAcquisition{Mode: tt.mode, CacheDir: t.TempDir()}
+			opts := []AssessOption{WithPlugin(plugin.Memoize(p)), WithDependencyAcquisition(acq), WithStrict(tt.strict), WithEntrypoints(entrypoints)}
+
+			got := WarmRunCache(context.Background(), store, caseID, assessment.Request{Vulnerability: assessment.VulnRef{ID: "CVE-2024-0001"}}, nil, opts...)
+			if want := (WarmOutcome{Done: true, Ran: true, Detail: "JS build: callgraph=stored"}); got != want {
+				t.Errorf("WarmRunCache = %+v, want %+v", got, want)
+			}
+			b, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var req plugin.Request
+			if err := json.Unmarshal(b, &req); err != nil {
+				t.Fatalf("decode %s: %v", b, err)
+			}
+			if req.Op != plugin.OpWarmRunCache || req.WarmRunCache == nil {
+				t.Fatalf("request = %s, want %s", b, plugin.OpWarmRunCache)
+			}
+			w := req.WarmRunCache
+			if dir, err := InventoryBuildDir(store, caseID); err != nil || w.BuildDir != dir || dir != build {
+				t.Errorf("warm build dir %q, stages' %q (%v), want %q", w.BuildDir, dir, err, build)
+			}
+			wantCache := ""
+			if tt.wantCache {
+				wantCache = acq.CacheDir
+			}
+			if w.DependencyCache != wantCache {
+				t.Errorf("warm dependency cache %q, want %q", w.DependencyCache, wantCache)
+			}
+			if w.Strict != tt.strict {
+				t.Errorf("warm strict %v, want %v", w.Strict, tt.strict)
+			}
+			stage := reachabilityIngress{plugin: p, entrypoints: entrypoints}
+			if want := stage.entryOverrideFor(); !reflect.DeepEqual(w.EntryOverride, want) {
+				t.Errorf("warm entry override %+v, the reachability stage's %+v", w.EntryOverride, want)
+			}
+			if (w.EntryOverride != nil) != (tt.entrypoints != "") {
+				t.Errorf("warm entry override %+v for entrypoints %q", w.EntryOverride, tt.entrypoints)
+			}
+		})
 	}
 }

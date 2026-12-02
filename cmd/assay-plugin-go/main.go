@@ -29,6 +29,10 @@ import (
 // plugin.WithRunCacheDir); empty or unset, nothing is cached.
 const envRunCacheDir = brand.EnvPrefix + "_GO_RUN_CACHE_DIR"
 
+// envLockWaitMarker carries the lock-wait marker the host sets for this subprocess's call (see
+// plugin.WithLockWaitMarker); empty or unset, none is kept.
+const envLockWaitMarker = brand.EnvPrefix + "_GO_LOCK_WAIT_MARKER"
+
 func main() {
 	// This process analyzes one module under the workspace the host resolved for its build and
 	// names on each request — it must NEVER consult an ambient Go workspace, e.g. the go.work of an
@@ -47,8 +51,10 @@ func main() {
 	}
 }
 
-// analyzerContext hands the analyzer the run cache directory the host set for this subprocess.
+// analyzerContext hands the analyzer the run cache directory and lock-wait marker the host set for
+// this subprocess.
 func analyzerContext(ctx context.Context) context.Context {
+	ctx = goanalysis.WithLockWaitMarker(ctx, os.Getenv(envLockWaitMarker))
 	return goanalysis.WithRunCacheDir(ctx, os.Getenv(envRunCacheDir))
 }
 

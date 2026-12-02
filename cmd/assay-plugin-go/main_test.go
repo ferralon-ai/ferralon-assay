@@ -226,3 +226,14 @@ func TestAnalyzerContextCarriesRunCacheDir(t *testing.T) {
 		}
 	}
 }
+
+// TestAnalyzerContextCarriesLockWaitMarker pins the same for the lock-wait marker
+// plugin.WithLockWaitMarker sets.
+func TestAnalyzerContextCarriesLockWaitMarker(t *testing.T) {
+	for _, path := range []string{"/tmp/lock-wait", ""} {
+		t.Setenv("ASSAY_GO_LOCK_WAIT_MARKER", path)
+		if got := goanalysis.LockWaitMarker(analyzerContext(context.Background())); got != path {
+			t.Errorf("lock-wait marker = %q, want %q", got, path)
+		}
+	}
+}

@@ -32,6 +32,21 @@ func RunCacheDir(ctx context.Context) string {
 	return dir
 }
 
+type lockWaitMarkerKey struct{}
+
+// WithLockWaitMarker returns ctx carrying path, the file a wait on another process's compute of a
+// run cache entry creates when it starts and removes when it ends (see plugin.WithLockWaitMarker).
+// The host reads it to tell the time an advisory spent waiting on that compute from its own.
+func WithLockWaitMarker(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, lockWaitMarkerKey{}, path)
+}
+
+// LockWaitMarker returns the lock-wait marker ctx carries, or "" when it carries none.
+func LockWaitMarker(ctx context.Context) string {
+	path, _ := ctx.Value(lockWaitMarkerKey{}).(string)
+	return path
+}
+
 // runCached returns the bytes compute produces for the given key, reusing an earlier result from the
 // run cache when one exists. A failed compute is never stored. A cache that cannot be read or written
 // degrades to computing, never to an error. Writes go through a rename so a concurrent reader sees

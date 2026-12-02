@@ -4,11 +4,15 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/ferralon-ai/ferralon-assay/artifact"
 	"github.com/ferralon-ai/ferralon-assay/assessment"
 	"github.com/ferralon-ai/ferralon-assay/pipeline"
+	"github.com/ferralon-ai/ferralon-assay/plugin"
 )
 
 // advisoryPasses assesses a scan's advisories in two passes that overlap. The first takes every
@@ -32,8 +36,10 @@ import (
 // scan's context, from the first of them until one is an advisory it warms for. The second pass does
 // not wait for it: an advisory whose analysis reads an entry the warm is computing waits for that
 // entry alone, through the run cache's lock, and one that reads none goes on. An advisory's time
-// limit starts once the warm has finished (withAdvisoryTimeLimitAfter), so no advisory is stopped
-// for the time it spent on the warm's entries, which no single advisory pays for.
+// limit counts from when its analysis starts, less the time it spends, while the warm runs, waiting
+// on a run cache entry's lock (withAdvisoryTimeLimitDuringWarm): no advisory is stopped for the
+// warm's entries, which no single advisory pays for, and one that waits on none is held to the limit
+// as it would be with no warm.
 //
 // The goroutines share the checkout's reads and the plugin: plugin.Memoize, InventoryMemo and the
 // nested-module memo are guarded by mutexes, and every other input is read-only. Neither the first
@@ -46,6 +52,9 @@ type advisoryPasses struct {
 	cancel   context.CancelFunc
 	done     chan struct{}
 	warm     *scanWarm
+	// lockWaits is the directory holding each advisory's lock-wait marker (lockWaitMarker), "" for
+	// none.
+	lockWaits string
 }
 
 // scanWarm is the warm of the scan's Go run cache. ran and elapsed are written before done is
@@ -103,6 +112,10 @@ func newAdvisoryPasses(analysis context.Context, reqs []assessment.Request, opts
 		analysis: analysis, analyze: analyze, staged: make([]*stagedAssessment, len(reqs)),
 		cancel: cancel, done: make(chan struct{}),
 		warm: &scanWarm{candidates: make(chan int, len(reqs)), done: make(chan struct{})},
+	}
+	if advisoryTimeLimit(analysis) > 0 {
+		// Without the directory no wait is exempted, and every advisory is held to its whole limit.
+		p.lockWaits, _ = os.MkdirTemp("", "assay-lock-wait-")
 	}
 	items := make([]*stagedAssessment, len(reqs))
 	for i, req := range reqs {
@@ -168,6 +181,18 @@ func (p *advisoryPasses) close() {
 	<-p.done
 	<-p.warm.done
 	p.reportWarm()
+	if p.lockWaits != "" {
+		_ = os.RemoveAll(p.lockWaits)
+	}
+}
+
+// lockWaitMarker is the file advisory i's plugin calls mark their waits on run cache locks with
+// (plugin.WithLockWaitMarker), "" for none.
+func (p *advisoryPasses) lockWaitMarker(i int) string {
+	if p.lockWaits == "" {
+		return ""
+	}
+	return filepath.Join(p.lockWaits, strconv.Itoa(i))
 }
 
 // settleWithin runs the first pass for one advisory into s. A stopped scan discards the result as
@@ -219,7 +244,7 @@ func (p *advisoryPasses) settledStore(i int) (artifact.Store, string) {
 // Every other advisory the scan stopped before finishing is stopped.
 //
 // The analysis runs under the per-advisory time limit analysis carries (WithAdvisoryTimeLimit),
-// counted from when the scan's warm finished if it started before then. An
+// less the time it spends waiting on the scan's warm (withAdvisoryTimeLimitDuringWarm). An
 // advisory not disqualified whose analysis runs past it returns a cappedError, its result discarded
 // as a stopped one is, and the scan goes on to the next. A disqualified advisory keeps its result
 // when the limit fires, as it does when the scan stops.
@@ -245,10 +270,15 @@ func (p *advisoryPasses) assess(i int) (artifact.Store, string, bool, error) {
 		return s.store, s.id, false, nil
 	}
 	start := time.Now()
-	capped, release := withAdvisoryTimeLimitAfter(p.analysis, p.warm.done)
-	err := pipeline.NewOrchestrator(s.assessments, s.store, p.analyze, pipeline.ResumingRun()).Run(capped, s.id)
+	marker := p.lockWaitMarker(i)
+	capped, release := withAdvisoryTimeLimitDuringWarm(p.analysis, p.warm.done, lockWaitMarkerPresent(marker))
+	err := pipeline.NewOrchestrator(s.assessments, s.store, p.analyze, pipeline.ResumingRun()).Run(plugin.WithLockWaitMarker(capped, marker), s.id)
 	hit := hitLimit(capped)
 	release()
+	if marker != "" {
+		// A plugin process killed while it waited leaves its marker behind.
+		_ = os.Remove(marker)
+	}
 	if p.analysis.Err() != nil && !s.settled {
 		return nil, "", true, nil
 	}

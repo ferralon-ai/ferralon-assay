@@ -1,7 +1,7 @@
 name: CI
 
-# Green-gates every pull request and every push to main: build, vet, gofmt, and the hermetic
-# test suite. Live/network tests are //go:build live gated and never run in the test job, which
+# Green-gates every pull request and every push to main: build, vet, gofmt, the hermetic test
+# suite, and the race detector over the concurrent packages. Live/network tests are //go:build live gated and never run in the test job, which
 # runs with no corpus fixtures and no network access.
 #
 # The self-scan job runs this checkout's own action.yml (`uses: ./`) against this repository with
@@ -49,6 +49,23 @@ jobs:
 
       - name: Test
         run: go test ./...
+
+  # The race detector over the packages that start goroutines: the trigger and pipeline fan-out,
+  # the plugin host and its in-process lanes, and the CLI. It runs beside the test job rather than
+  # inside it so the suite's wall time does not grow by the detector's overhead.
+  race:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test with the race detector
+        run: go test -race ./trigger/... ./pipeline/... ./plugin/... ./internal/plugin/... ./cmd/ferralon-assay
 
   # Does this change touch the C/C++ lane? Pushes to main always say yes, so a break stays visible
   # there; a pull request says yes only when it touches plugins/cfamily (the pin files and the cgx

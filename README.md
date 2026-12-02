@@ -88,7 +88,7 @@ job summary still lands.
 
 An advisory against your repository's own Go module is placed by the module's release tags. The
 `actions/checkout` default fetches one commit and no tags, so on that checkout such a row stays
-`undetermined` (`own_release_version_unknown`). Set `fetch-depth: 0` and `fetch-tags: true` on the
+Exposure assessment incomplete (`undetermined`, reason `own_release_version_unknown`). Set `fetch-depth: 0` and `fetch-tags: true` on the
 checkout step to resolve it; the
 [operator guide](docs/operator-guide.md#undetermined-reasons) says how the tags are read.
 
@@ -226,6 +226,19 @@ job token readable to the scanned build (see [Network egress](#network-egress)).
 The output is a neutral scan `Report`: one finding per advisory, each backed by the evidence the
 pipeline actually collected — a resolved dependency version, candidate reachability paths, or a
 documented disqualification.
+
+Each finding carries one of five verdicts. The job summary, PR comment and HTML report show it as a
+plain-words label; the JSON, SARIF and exit codes keep the raw name.
+
+| Label shown | Raw verdict |
+|---|---|
+| Call path found | `reachable_candidate` |
+| Exposure ruled out for this scan scope | `not_exploitable` |
+| Outside the affected range | `disqualified` |
+| Exposure assessment incomplete | `undetermined` |
+| Malicious package present | `malicious_package_present` |
+
+[docs/language-support.md](docs/language-support.md#verdicts) says what each verdict means.
 
 A finding the pipeline could not soundly resolve is reported as exactly that. Assay **fails open**:
 it never narrates an absence of evidence as "not affected." That distinction is the whole point of
@@ -389,7 +402,7 @@ and disqualify advisories your pinned version is provably outside. The
 [language capability matrix](docs/capabilities/README.md) has the per-language specifics.
 
 **Non-fit:** Assay is not a patcher — it does not generate or apply a fix. It does not run the
-program it scans or synthesize an exploit; a `reachable_candidate`
+program it scans or synthesize an exploit; a Call path found (`reachable_candidate`)
 verdict is a candidate, never a proof of exploitability. It is pre-1.0 — see
 [API stability](#api-stability) before depending on it as a Go library.
 

@@ -104,7 +104,7 @@ func TestDepGuards_HostileShapesRefusedFast(t *testing.T) {
 // TestDepGuards_RealSourceWithinWork: ordinary package code stays well inside the estimate.
 func TestDepGuards_RealSourceWithinWork(t *testing.T) {
 	src := strings.Repeat("function f(a, b) { return [a, b].map((x) => x + `${a}`); }\nconst g = (y) => ({ y, z: f(y, 1) });\n", 8000)
-	if !depWorkWithin(src) {
+	if !currentDepReadLimits().workWithin(src) {
 		t.Error("ordinary code must not be refused")
 	}
 }

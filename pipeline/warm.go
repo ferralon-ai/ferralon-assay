@@ -52,8 +52,6 @@ func WarmRunCache(ctx context.Context, store artifact.Store, caseID string, req 
 	}
 }
 
-// warmGo is WarmRunCache for a Go build. It warms for the first advisory govulncheck can report,
-// with the GO- ids of rest read by advisory intake alone.
 // warmPython warms the entries keyed by the build alone; none depends on the advisory, so any
 // advisory of a Python build is one to warm for.
 func warmPython(ctx context.Context, cfg *AssessConfig, buildDir string) WarmOutcome {
@@ -64,6 +62,8 @@ func warmPython(ctx context.Context, cfg *AssessConfig, buildDir string) WarmOut
 	return warmed(res, supported, err, "Python build")
 }
 
+// warmGo is WarmRunCache for a Go build. It warms for the first advisory govulncheck can report,
+// with the GO- ids of rest read by advisory intake alone.
 func warmGo(ctx context.Context, cfg *AssessConfig, store artifact.Store, caseID, buildDir string, req assessment.Request, rest []assessment.Request) WarmOutcome {
 	if buildDir == "" {
 		return WarmOutcome{Done: true, Detail: "skipped: no Go build"}

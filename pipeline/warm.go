@@ -11,7 +11,7 @@ import (
 	"github.com/ferralon-ai/ferralon-assay/plugin"
 )
 
-// WarmOutcome is what WarmGoRunCache did. Done is false when the advisory it was handed is not one
+// WarmOutcome is what WarmRunCache did. Done is false when the advisory it was handed is not one
 // to warm for, so a later advisory of the scan may be; once it is true the scan is not warmed again.
 // Ran is whether the plugin was asked to warm. Detail describes the outcome for a log line.
 type WarmOutcome struct {
@@ -19,18 +19,19 @@ type WarmOutcome struct {
 	Detail    string
 }
 
-// WarmGoRunCache has the Go plugin fill the run-cache entries the scan's Go advisories share, before
-// any of them is analysed, so none is first computed under one advisory's time limit. It runs under
-// ctx alone; a caller passes the scan's context, not an advisory's.
+// WarmRunCache has the build's language plugin fill the run-cache entries the scan's advisories
+// share, before any of them is analysed, so none is first computed under one advisory's time limit.
+// It runs under ctx alone; a caller passes the scan's context, not an advisory's. A build whose lane
+// has no warm is Done at once.
 //
 // store and caseID are req's first pass (SplitAssessStages' settle stages): the warm reads
-// that advisory's build from its inventory, as reachability_ingress does, rather than resolve the
-// inventory again. rest is the scan's advisories after it; their GO- ids are read by advisory intake
-// alone. A caller hands it the first advisory the first pass did not settle, in order, until Done.
+// that advisory's build from its inventory, as the analysis stages do, rather than resolve the
+// inventory again. rest is the scan's advisories after it. A caller hands it the first advisory the
+// first pass did not settle, in order, until Done.
 //
 // It never fails: an entry the warm does not store is computed by the advisory that reads it, as
 // without the warm.
-func WarmGoRunCache(ctx context.Context, store artifact.Store, caseID string, req assessment.Request, rest []assessment.Request, opts ...AssessOption) WarmOutcome {
+func WarmRunCache(ctx context.Context, store artifact.Store, caseID string, req assessment.Request, rest []assessment.Request, opts ...AssessOption) WarmOutcome {
 	cfg := &AssessConfig{}
 	for _, o := range opts {
 		o(cfg)
@@ -38,11 +39,33 @@ func WarmGoRunCache(ctx context.Context, store artifact.Store, caseID string, re
 	if cfg.Plugin == nil {
 		return WarmOutcome{Done: true, Detail: "skipped: no plugin"}
 	}
-	if extractCodebaseEcosystem(store, caseID) != "golang" {
-		return WarmOutcome{Done: true, Detail: "skipped: not a Go build"}
+	buildDir, _, language, err := inventoryBuildLanguage(store, caseID)
+	switch {
+	case err != nil || language == "":
+		return WarmOutcome{Done: true, Detail: "skipped: no build"}
+	case language == "go":
+		return warmGo(ctx, cfg, store, caseID, buildDir, req, rest)
+	case language == "python":
+		return warmPython(ctx, cfg, buildDir)
+	default:
+		return WarmOutcome{Done: true, Detail: "skipped: no warm for a " + language + " build"}
 	}
-	buildDir, err := InventoryBuildDir(store, caseID)
-	if err != nil || buildDir == "" {
+}
+
+// warmPython warms the entries keyed by the build alone; none depends on the advisory, so any
+// advisory of a Python build is one to warm for.
+func warmPython(ctx context.Context, cfg *AssessConfig, buildDir string) WarmOutcome {
+	if buildDir == "" {
+		return WarmOutcome{Done: true, Detail: "skipped: no Python build"}
+	}
+	res, supported, err := plugin.WarmRunCache(ctx, cfg.Plugin, plugin.WarmRunCacheRequest{BuildDir: buildDir})
+	return warmed(res, supported, err, "Python build")
+}
+
+// warmGo is WarmRunCache for a Go build. It warms for the first advisory govulncheck can report,
+// with the GO- ids of rest read by advisory intake alone.
+func warmGo(ctx context.Context, cfg *AssessConfig, store artifact.Store, caseID, buildDir string, req assessment.Request, rest []assessment.Request) WarmOutcome {
+	if buildDir == "" {
 		return WarmOutcome{Done: true, Detail: "skipped: no Go build"}
 	}
 	matchID := govulnMatchID(store, caseID, req.Vulnerability.ID)
@@ -84,6 +107,11 @@ func WarmGoRunCache(ctx context.Context, store artifact.Store, caseID string, re
 		Strict:             cfg.Strict,
 		VulnIDs:            vulnIDs,
 	})
+	return warmed(res, supported, err, fmt.Sprintf("%d Go advisories", len(vulnIDs)))
+}
+
+// warmed is the outcome of a warm the plugin was asked for, its steps described after what.
+func warmed(res plugin.WarmRunCacheResult, supported bool, err error, what string) WarmOutcome {
 	switch {
 	case !supported:
 		return WarmOutcome{Done: true, Detail: "skipped: the plugin has no warm operation"}
@@ -98,7 +126,7 @@ func WarmGoRunCache(ctx context.Context, store artifact.Store, caseID string, re
 		}
 		steps = append(steps, step)
 	}
-	return WarmOutcome{Done: true, Ran: true, Detail: fmt.Sprintf("%d Go advisories: %s", len(vulnIDs), strings.Join(steps, ", "))}
+	return WarmOutcome{Done: true, Ran: true, Detail: what + ": " + strings.Join(steps, ", ")}
 }
 
 // isGoAdvisory reports whether the advisory intake read for caseID is one govulncheck can report:

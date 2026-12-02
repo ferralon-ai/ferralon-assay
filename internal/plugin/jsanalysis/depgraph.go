@@ -493,10 +493,11 @@ func readDeps(ctx context.Context, store artifactcache.Store, entries []*depEntr
 	close(work)
 	results := make(chan result, len(entries))
 	var parsed atomic.Int64
+	lim := currentDepReadLimits()
 	for range max(1, runtime.GOMAXPROCS(0)) {
 		go func() {
 			for i := range work {
-				results <- result{i, readOneDep(ctx, store, entries[i], &parsed)}
+				results <- result{i, readOneDep(ctx, lim, store, entries[i], &parsed)}
 			}
 		}()
 	}
@@ -516,8 +517,8 @@ func readDeps(ctx context.Context, store artifactcache.Store, entries []*depEntr
 }
 
 // readOneDep reads and parses one package. parsed counts the source bytes the run has parsed;
-// a package that would take it past depRunSourceCap is left unparsed, marked capped.
-func readOneDep(ctx context.Context, store artifactcache.Store, e *depEntry, parsed *atomic.Int64) depParse {
+// a package that would take it past lim.sourceCap is left unparsed, marked capped.
+func readOneDep(ctx context.Context, lim depReadLimits, store artifactcache.Store, e *depEntry, parsed *atomic.Int64) depParse {
 	if ctx.Err() != nil {
 		return depParse{budget: true}
 	}
@@ -529,12 +530,12 @@ func readOneDep(ctx context.Context, store artifactcache.Store, e *depEntry, par
 	for _, f := range pkg.sources {
 		size += int64(len(f.data))
 	}
-	if parsed.Add(size) > depRunSourceCap {
+	if parsed.Add(size) > lim.sourceCap {
 		return depParse{capped: true}
 	}
 	files := make([]parseResult, 0, len(pkg.sources))
 	for _, f := range pkg.sources {
-		pr, err := parseDepSource(ctx, e.path+"/"+f.module, f)
+		pr, err := parseDepSource(ctx, lim, e.path+"/"+f.module, f)
 		if errors.Is(err, errParseBackstop) {
 			return depParse{overran: true}
 		}

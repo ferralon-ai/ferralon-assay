@@ -50,11 +50,11 @@ jobs:
       - name: Test
         run: go test ./...
 
-  # The race detector over the packages that start goroutines: the trigger and pipeline fan-out,
-  # the plugin host and its in-process lanes, the artifact store, host matching, and the CLI. It
-  # runs beside the test job rather than inside it so the suite's wall time does not grow by the
-  # detector's overhead. The Go and Java analyzers each take longer under the detector than the
-  # rest together, so each has its own shard.
+  # The race detector over the packages with concurrent code or concurrency tests: the trigger and
+  # pipeline fan-out, the plugin host and its in-process lanes, the artifact store, host matching,
+  # and the CLI. It runs beside the test job rather than inside it so the suite's wall time does not
+  # grow by the detector's overhead. The Go and Java analyzers each take longer under the detector
+  # than the rest together, so each has its own shard.
   race:
     name: race (${{ matrix.shard }})
     runs-on: ubuntu-26.04

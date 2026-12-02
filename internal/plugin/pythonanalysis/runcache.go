@@ -21,6 +21,11 @@ func WithRunCacheDir(ctx context.Context, dir string) context.Context {
 	return context.WithValue(ctx, runCacheDirKey{}, dir)
 }
 
+func runCacheDir(ctx context.Context) string {
+	dir, _ := ctx.Value(runCacheDirKey{}).(string)
+	return dir
+}
+
 // runCacheSalt versions every key, so a change to what a cached result holds starts a fresh set.
 const runCacheSalt = "python-v2"
 
@@ -33,7 +38,7 @@ var onRunCacheCompute func(kind string)
 // written degrades to computing. Writes go through a rename so a concurrent reader sees either
 // nothing or a whole entry.
 func runCached(ctx context.Context, kind string, key []string, compute func() ([]byte, error)) ([]byte, error) {
-	dir, _ := ctx.Value(runCacheDirKey{}).(string)
+	dir := runCacheDir(ctx)
 	if dir == "" {
 		return compute()
 	}

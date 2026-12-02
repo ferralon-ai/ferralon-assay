@@ -38,6 +38,17 @@ func (p *goPlugin) warmRunCache(ctx context.Context, req WarmRunCacheRequest) (W
 	return *resp.WarmRunCache, nil
 }
 
+func (p *pythonPlugin) warmRunCache(ctx context.Context, req WarmRunCacheRequest) (WarmRunCacheResult, error) {
+	resp, err := p.run(ctx, Request{Op: OpWarmRunCache, WarmRunCache: &req})
+	if err != nil {
+		return WarmRunCacheResult{}, err
+	}
+	if resp.WarmRunCache == nil {
+		return WarmRunCacheResult{}, fmt.Errorf("plugin: %s response missing warm_run_cache payload", OpWarmRunCache)
+	}
+	return *resp.WarmRunCache, nil
+}
+
 func (m *memoPlugin) warmRunCache(ctx context.Context, req WarmRunCacheRequest) (WarmRunCacheResult, error) {
 	w, ok := m.inner.(runCacheWarmer)
 	if !ok {

@@ -80,7 +80,7 @@ func warmJS(ctx context.Context, cfg *AssessConfig, store artifact.Store, caseID
 		depCache = acq.cacheOf(acq.result(ctx, buildDir, checkoutRoot, cfg.Plugin))
 	}
 	req := plugin.WarmRunCacheRequest{BuildDir: buildDir, DependencyCache: depCache, Strict: cfg.Strict}
-	reach := reachabilityIngress{plugin: cfg.Plugin, entrypoints: cfg.Entrypoints}
+	reach := cfg.reachabilityStage()
 	// An entrypoints input the lane refuses fails reachability before it reads the override.
 	if _, err := reach.entrypointsFor(store, caseID); err == nil {
 		req.EntryOverride = reach.entryOverrideFor()
@@ -119,7 +119,7 @@ func warmGo(ctx context.Context, cfg *AssessConfig, store artifact.Store, caseID
 	if err != nil {
 		return WarmOutcome{Done: true, Detail: "skipped: " + err.Error()}
 	}
-	reach := reachabilityIngress{plugin: cfg.Plugin, libraryEntrypoints: cfg.LibraryEntrypoints, entrypoints: cfg.Entrypoints}
+	reach := cfg.reachabilityStage()
 	// A statement the lane refuses fails every advisory's stage before it reads an entry.
 	entrypoints, err := reach.entrypointsFor(store, caseID)
 	if err != nil {

@@ -368,3 +368,41 @@ func TestWarmRunCacheJS(t *testing.T) {
 		})
 	}
 }
+
+// TestReachabilityStageIsAssessStages pins that the reachability stage the warms read their entry
+// points and override from is the one AssessStages runs, every field set from the scan's options.
+func TestReachabilityStageIsAssessStages(t *testing.T) {
+	entrypoints, err := plugin.ParseEntryOverrides("!js:bin:tool")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := []AssessOption{
+		WithPlugin(plugin.StubPlugin{}),
+		WithSubjectToolchainReachability(true),
+		WithSkipDisqualifiedAnalysis(true),
+		WithDependencyAcquisition(DependencyAcquisition{Mode: DependencyCodeOffline, CacheDir: t.TempDir()}),
+		WithLibraryEntrypoints(plugin.LibraryEntrypoints{Mode: plugin.LibraryEntrypointsAuto}),
+		WithEntrypoints(entrypoints),
+		WithStrict(true),
+	}
+	cfg := &AssessConfig{}
+	for _, o := range opts {
+		o(cfg)
+	}
+	want := cfg.reachabilityStage()
+	v := reflect.ValueOf(want)
+	for i := range v.NumField() {
+		if v.Field(i).IsZero() {
+			t.Errorf("field %s is not set from the options", v.Type().Field(i).Name)
+		}
+	}
+	var stages []reachabilityIngress
+	for _, s := range AssessStages(opts...) {
+		if r, ok := s.(reachabilityIngress); ok {
+			stages = append(stages, r)
+		}
+	}
+	if len(stages) != 1 || !reflect.DeepEqual(stages[0], want) {
+		t.Errorf("AssessStages runs %+v, the warms read %+v", stages, want)
+	}
+}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/ferralon-ai/ferralon-assay/artifact"
 	"github.com/ferralon-ai/ferralon-assay/assessment"
+	"github.com/ferralon-ai/ferralon-assay/checkout"
 	"github.com/ferralon-ai/ferralon-assay/plugin"
 )
 
@@ -39,7 +40,7 @@ func WarmRunCache(ctx context.Context, store artifact.Store, caseID string, req 
 	if cfg.Plugin == nil {
 		return WarmOutcome{Done: true, Detail: "skipped: no plugin"}
 	}
-	buildDir, _, language, err := inventoryBuildLanguage(store, caseID)
+	buildDir, checkoutRoot, language, err := inventoryBuildLanguage(store, caseID)
 	switch {
 	case err != nil || language == "":
 		return WarmOutcome{Done: true, Detail: "skipped: no build"}
@@ -47,6 +48,8 @@ func WarmRunCache(ctx context.Context, store artifact.Store, caseID string, req 
 		return warmGo(ctx, cfg, store, caseID, buildDir, req, rest)
 	case language == "python":
 		return warmPython(ctx, cfg, buildDir)
+	case language == checkout.LangJS:
+		return warmJS(ctx, cfg, store, caseID, buildDir, checkoutRoot)
 	default:
 		return WarmOutcome{Done: true, Detail: "skipped: no warm for a " + language + " build"}
 	}
@@ -60,6 +63,30 @@ func warmPython(ctx context.Context, cfg *AssessConfig, buildDir string) WarmOut
 	}
 	res, supported, err := plugin.WarmRunCache(ctx, cfg.Plugin, plugin.WarmRunCacheRequest{BuildDir: buildDir})
 	return warmed(res, supported, err, "Python build")
+}
+
+// warmJS warms the call graphs every advisory of a JS build reads; they are keyed by the build, its
+// dependency cache, the entry override and strict, none of which depends on the advisory.
+//
+// The dependency cache is the one symbol mapping and reachability read: the acquisition's, from the
+// result dependency_acquisition records for each advisory. Under the scan's context that result is
+// acquired once for the build, so the warm's acquisition is the one the advisories then read.
+func warmJS(ctx context.Context, cfg *AssessConfig, store artifact.Store, caseID, buildDir, checkoutRoot string) WarmOutcome {
+	if buildDir == "" {
+		return WarmOutcome{Done: true, Detail: "skipped: no JS build"}
+	}
+	var depCache string
+	if acq := cfg.DependencyAcquisition; acq != nil && acquiresFor(buildDir, checkout.LangJS, cfg.Plugin) {
+		depCache = acq.cacheOf(acq.result(ctx, buildDir, checkoutRoot, cfg.Plugin))
+	}
+	req := plugin.WarmRunCacheRequest{BuildDir: buildDir, DependencyCache: depCache, Strict: cfg.Strict}
+	reach := cfg.reachabilityStage()
+	// An entrypoints input the lane refuses fails reachability before it reads the override.
+	if _, err := reach.entrypointsFor(store, caseID); err == nil {
+		req.EntryOverride = reach.entryOverrideFor()
+	}
+	res, supported, err := plugin.WarmRunCache(ctx, cfg.Plugin, req)
+	return warmed(res, supported, err, "JS build")
 }
 
 // warmGo is WarmRunCache for a Go build. It warms for the first advisory govulncheck can report,
@@ -92,7 +119,7 @@ func warmGo(ctx context.Context, cfg *AssessConfig, store artifact.Store, caseID
 	if err != nil {
 		return WarmOutcome{Done: true, Detail: "skipped: " + err.Error()}
 	}
-	reach := reachabilityIngress{plugin: cfg.Plugin, libraryEntrypoints: cfg.LibraryEntrypoints, entrypoints: cfg.Entrypoints}
+	reach := cfg.reachabilityStage()
 	// A statement the lane refuses fails every advisory's stage before it reads an entry.
 	entrypoints, err := reach.entrypointsFor(store, caseID)
 	if err != nil {

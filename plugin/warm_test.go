@@ -241,19 +241,35 @@ func (p *warmingPlugin) warmRunCache(context.Context, WarmRunCacheRequest) (Warm
 	return p.res, p.err
 }
 
-// fakePythonPlugin is a Python client whose binary answers any request with response on stdout,
-// stderr on stderr and exit status exit, as cmd/assay-plugin-python answers.
-func fakePythonPlugin(t *testing.T, response, stderr string, exit int) LanguagePlugin {
+// fakePluginBinary writes a stand-in for cmd/assay-plugin-<lang> that answers any request with
+// response on stdout, stderr on stderr and exit status exit, and returns its path.
+func fakePluginBinary(t *testing.T, lang, response, stderr string, exit int) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell script as the stand-in plugin binary")
 	}
-	bin := filepath.Join(t.TempDir(), "assay-plugin-python")
+	bin := filepath.Join(t.TempDir(), "assay-plugin-"+lang)
 	script := fmt.Sprintf("#!/bin/sh\ncat >/dev/null\nprintf '%%s\\n' '%s'\nprintf '%%s\\n' '%s' >&2\nexit %d\n", response, stderr, exit)
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	p, err := NewPythonPlugin(WithPythonBinaryPath(bin), WithPythonRunCacheDir(t.TempDir()))
+	return bin
+}
+
+// fakePythonPlugin is a Python client whose binary answers as fakePluginBinary's.
+func fakePythonPlugin(t *testing.T, response, stderr string, exit int) LanguagePlugin {
+	t.Helper()
+	p, err := NewPythonPlugin(WithPythonBinaryPath(fakePluginBinary(t, "python", response, stderr, exit)), WithPythonRunCacheDir(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// fakeJSPlugin is a JS client whose binary answers as fakePluginBinary's.
+func fakeJSPlugin(t *testing.T, response, stderr string, exit int) LanguagePlugin {
+	t.Helper()
+	p, err := NewJSPlugin(WithJSBinaryPath(fakePluginBinary(t, "js", response, stderr, exit)), WithJSRunCacheDir(t.TempDir()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,6 +292,15 @@ func TestWarmRunCache(t *testing.T) {
 	pyWarmed := fakePythonPlugin(t, `{"protocol":"`+ProtocolVersion+`","warm_run_cache":{"steps":[{"kind":"callgraph","outcome":"stored"},{"kind":"index","outcome":"stored"},{"kind":"ingress","outcome":"stored"}]}}`, "", 0)
 	pyOlder := fakePythonPlugin(t, `{"protocol":"`+ProtocolVersion+`","error":"unknown op \"warm_run_cache\""}`, `unknown op "warm_run_cache"`, 1)
 	pyFailed := fakePythonPlugin(t, "", "killed", 1)
+	jsDir := t.TempDir()
+	for name, content := range map[string]string{"package.json": `{"name":"app","version":"1.0.0"}`, "index.js": "module.exports = 1;\n"} {
+		if err := os.WriteFile(filepath.Join(jsDir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	jsWarmed := fakeJSPlugin(t, `{"protocol":"`+ProtocolVersion+`","warm_run_cache":{"steps":[{"kind":"callgraph","outcome":"stored"},{"kind":"callgraph","outcome":"stored"}]}}`, "", 0)
+	jsOlder := fakeJSPlugin(t, `{"protocol":"`+ProtocolVersion+`","error":"unknown op \"warm_run_cache\""}`, `unknown op "warm_run_cache"`, 1)
+	jsFailed := fakeJSPlugin(t, "", "killed", 1)
 	tests := []struct {
 		name          string
 		p             LanguagePlugin
@@ -297,6 +322,11 @@ func TestWarmRunCache(t *testing.T) {
 		{name: "python, warm failed", p: Memoize(pyFailed), dir: pyDir, wantSupported: true, wantErr: true},
 		{name: "multi, routed to python", p: NewMultiPlugin(&warmingPlugin{res: stored}, pyWarmed), dir: pyDir, wantSupported: true, wantSteps: 3},
 		{name: "multi, routed to go", p: NewMultiPlugin(&warmingPlugin{res: stored}, pyWarmed), dir: goDir, wantSupported: true, wantSteps: 1},
+		{name: "js", p: jsWarmed, dir: jsDir, wantSupported: true, wantSteps: 2},
+		{name: "js, memoized", p: Memoize(jsWarmed), dir: jsDir, wantSupported: true, wantSteps: 2},
+		{name: "js, older plugin binary", p: Memoize(jsOlder), dir: jsDir},
+		{name: "js, warm failed", p: Memoize(jsFailed), dir: jsDir, wantSupported: true, wantErr: true},
+		{name: "multi, routed to js", p: NewMultiPlugin(&warmingPlugin{res: stored}, pyWarmed, jsWarmed), dir: jsDir, wantSupported: true, wantSteps: 2},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

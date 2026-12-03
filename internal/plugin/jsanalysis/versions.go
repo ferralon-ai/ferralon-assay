@@ -91,10 +91,9 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 	return res, nil
 }
 
-// ResolveDependencyVersionsBatch answers ResolveDependencyVersions for every coordinate in req
-// from one read of the build tree. Each entry holds what the per-coordinate op reports as Found and
-// Match, chosen by the same rule over the same entries; the evidence a single-coordinate answer
-// carries beside them is not repeated per coordinate. Every requested coordinate has an entry, a
+// ResolveDependencyVersionsBatch answers ResolveDependencyVersions for every coordinate in req from
+// one read of the build tree: ResolveVersionsBatchResult.Result rebuilds, for each requested
+// coordinate, the result the per-coordinate op returns. Every requested coordinate has an entry, a
 // coordinate nothing declares or installs as Found=false.
 func ResolveDependencyVersionsBatch(ctx context.Context, req plugin.ResolveVersionsBatchRequest) (plugin.ResolveVersionsBatchResult, error) {
 	r, err := readVersions(ctx, req.BuildDir, req.Strict)
@@ -106,13 +105,23 @@ func ResolveDependencyVersionsBatch(ctx context.Context, req plugin.ResolveVersi
 		n := normalizeNPMCoordinate(d.Coordinate)
 		byName[n] = append(byName[n], d)
 	}
+	coverage := newLockCoverage(req.BuildDir, r.parsed)
+	copies := scanInstalledCopies(req.BuildDir)
 	out := make(map[string]plugin.DependencyVersionMatch, len(req.Coordinates))
 	for _, c := range req.Coordinates {
 		want := normalizeNPMCoordinate(c)
-		m, found := r.match(byName[want], want)
-		out[c] = plugin.DependencyVersionMatch{Found: found, Match: m}
+		group := byName[want]
+		m := plugin.DependencyVersionMatch{
+			Exhaustive: coverage.covers(c, r.lockFailed) && !copies.present(want, true) && !r.scriptWithheld,
+		}
+		m.Match, m.Found = r.match(group, want)
+		if want != "" {
+			m.Matches = slices.Clone(group)
+		}
+		m.MatchesComplete = len(m.Matches) > 0 && coverage.covers(c, r.parseFailed) && !copies.present(want, false)
+		out[c] = m
 	}
-	return plugin.ResolveVersionsBatchResult{Matches: out}, nil
+	return plugin.ResolveVersionsBatchResult{Partiality: r.part, All: r.all, Annotations: r.annotations, Matches: out}, nil
 }
 
 // versionRead is what the version ops learn from the build tree before they look at a coordinate.

@@ -35,7 +35,8 @@ func WithJSBinaryPath(path string) JSOption {
 }
 
 // WithJSRunCacheDir hands the subprocess a directory, owned by the caller for one scan over one
-// checkout, where it keeps the call graph every advisory's analysis would otherwise rebuild. The
+// checkout, where it keeps the build's analysis products (call graph, symbol index, ingresses, build
+// packages, install surfaces) that every advisory's analysis would otherwise rebuild. The
 // caller removes the directory after the scan. An empty dir turns the cache off, including one the
 // host process's own environment would otherwise pass down.
 func WithJSRunCacheDir(dir string) JSOption {

@@ -2,6 +2,8 @@ package trigger
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -332,4 +334,146 @@ func TestBaseline_AdvisoryTimeLimitCapsSiblingInstance(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestWithAdvisoryTimeLimitDuringWarm pins how an advisory's limit counts while the scan's warm
+// runs: from the advisory's start, so one that never waits on the warm is stopped at the limit with
+// the warm still going; less the time it waits on the warm; and with every moment counted once the
+// warm ends, so a marker a killed plugin process left behind exempts nothing past it.
+func TestWithAdvisoryTimeLimitDuringWarm(t *testing.T) {
+	const limit = 200 * time.Millisecond
+	prev := advisoryCapPoll
+	advisoryCapPoll = 10 * time.Millisecond
+	t.Cleanup(func() { advisoryCapPoll = prev })
+	analysis := WithAdvisoryTimeLimit(context.Background(), limit)
+
+	// stoppedWithin waits up to d for capped to stop, and reports when it did.
+	stoppedWithin := func(capped context.Context, d time.Duration) (time.Time, bool) {
+		select {
+		case <-capped.Done():
+			return time.Now(), true
+		case <-time.After(d):
+			return time.Time{}, false
+		}
+	}
+	checkCapped := func(t *testing.T, capped context.Context) {
+		t.Helper()
+		if !hitLimit(capped) {
+			t.Errorf("cause = %v, want the advisory time limit", context.Cause(capped))
+		}
+	}
+
+	t.Run("warm already finished", func(t *testing.T) {
+		warm := make(chan struct{})
+		close(warm)
+		began := time.Now()
+		capped, release := withAdvisoryTimeLimitDuringWarm(analysis, warm, func() bool { return true })
+		defer release()
+		at, ok := stoppedWithin(capped, 10*limit)
+		if !ok {
+			t.Fatal("not stopped at the limit")
+		}
+		checkCapped(t, capped)
+		if d := at.Sub(began); d < limit {
+			t.Errorf("stopped after %s, want at least %s", d, limit)
+		}
+	})
+
+	// The #891 hazard: an advisory that touches none of the warm's entries is held to the limit
+	// from its own start, not from the warm's end.
+	t.Run("never waiting, stopped at the limit while the warm runs", func(t *testing.T) {
+		warm := make(chan struct{})
+		defer close(warm)
+		began := time.Now()
+		capped, release := withAdvisoryTimeLimitDuringWarm(analysis, warm, func() bool { return false })
+		defer release()
+		at, ok := stoppedWithin(capped, 10*limit)
+		if !ok {
+			t.Fatalf("not stopped %s after its start with the warm still running", 10*limit)
+		}
+		checkCapped(t, capped)
+		if d := at.Sub(began); d < limit {
+			t.Errorf("stopped after %s, want at least %s", d, limit)
+		}
+	})
+
+	t.Run("time waiting on the warm is exempt", func(t *testing.T) {
+		warm := make(chan struct{})
+		defer close(warm)
+		var waiting atomic.Bool
+		waiting.Store(true)
+		capped, release := withAdvisoryTimeLimitDuringWarm(analysis, warm, waiting.Load)
+		defer release()
+		if _, ok := stoppedWithin(capped, 3*limit); ok {
+			t.Fatalf("stopped while waiting on the warm: %v", context.Cause(capped))
+		}
+		waiting.Store(false)
+		resumed := time.Now()
+		at, ok := stoppedWithin(capped, 10*limit)
+		if !ok {
+			t.Fatal("not stopped at the limit once it stopped waiting")
+		}
+		checkCapped(t, capped)
+		// The wait's last poll may count, up to one advisoryCapPoll.
+		if d := at.Sub(resumed); d < limit-advisoryCapPoll {
+			t.Errorf("stopped %s after it stopped waiting, want at least %s", d, limit-advisoryCapPoll)
+		}
+	})
+
+	// A plugin process killed while it waited leaves its marker behind: the warm's end ends the
+	// exemption.
+	t.Run("a marker left behind exempts nothing past the warm", func(t *testing.T) {
+		marker := filepath.Join(t.TempDir(), "marker")
+		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		warm := make(chan struct{})
+		capped, release := withAdvisoryTimeLimitDuringWarm(analysis, warm, lockWaitMarkerPresent(marker))
+		defer release()
+		if _, ok := stoppedWithin(capped, 3*limit); ok {
+			t.Fatalf("stopped while the marker stood and the warm ran: %v", context.Cause(capped))
+		}
+		close(warm)
+		closed := time.Now()
+		at, ok := stoppedWithin(capped, 10*limit)
+		if !ok {
+			t.Fatal("not stopped at the limit after the warm finished, with the marker still there")
+		}
+		checkCapped(t, capped)
+		if d := at.Sub(closed); d < limit-advisoryCapPoll {
+			t.Errorf("stopped %s after the warm finished, want at least %s", d, limit-advisoryCapPoll)
+		}
+	})
+
+	t.Run("no marker exempts nothing", func(t *testing.T) {
+		warm := make(chan struct{})
+		defer close(warm)
+		capped, release := withAdvisoryTimeLimitDuringWarm(analysis, warm, lockWaitMarkerPresent(""))
+		defer release()
+		if _, ok := stoppedWithin(capped, 10*limit); !ok {
+			t.Fatal("not stopped at the limit while the warm runs")
+		}
+		checkCapped(t, capped)
+	})
+
+	t.Run("released while the warm runs", func(t *testing.T) {
+		warm := make(chan struct{})
+		defer close(warm)
+		capped, release := withAdvisoryTimeLimitDuringWarm(analysis, warm, func() bool { return true })
+		release()
+		<-capped.Done()
+		if hitLimit(capped) {
+			t.Error("a released analysis reads as capped")
+		}
+	})
+
+	t.Run("no limit", func(t *testing.T) {
+		warm := make(chan struct{})
+		defer close(warm)
+		capped, release := withAdvisoryTimeLimitDuringWarm(context.Background(), warm, func() bool { return true })
+		defer release()
+		if capped != context.Background() {
+			t.Error("an analysis with no limit got a derived context")
+		}
+	})
 }

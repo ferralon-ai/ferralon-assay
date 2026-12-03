@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -363,7 +364,7 @@ func BenchmarkReconcileDecode(b *testing.B) {
 	})
 }
 
-// cacheEntries returns every entry in the run cache dir, by file name.
+// cacheEntries returns every entry in the run cache dir, by file name, lock files left out.
 func cacheEntries(t *testing.T, dir string) map[string][]byte {
 	t.Helper()
 	des, err := os.ReadDir(dir)
@@ -372,6 +373,9 @@ func cacheEntries(t *testing.T, dir string) map[string][]byte {
 	}
 	out := make(map[string][]byte, len(des))
 	for _, de := range des {
+		if strings.HasSuffix(de.Name(), ".lock") {
+			continue
+		}
 		b, err := os.ReadFile(filepath.Join(dir, de.Name()))
 		if err != nil {
 			t.Fatal(err)

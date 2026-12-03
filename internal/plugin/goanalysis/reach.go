@@ -1473,13 +1473,23 @@ func reconcileKey(ctx context.Context, buildDir string, known []string) []string
 // (withholdForReflectReach), so the graph does not declare them run-wide. The compute that stores the
 // graph then stores its summary (reconcileSummaryGraph): the edges entry, then the marker, then the
 // summary, each through a rename and each only once the one before it is stored. known is as
-// reflectReachOf takes it.
+// reflectReachOf takes it. As in runCached, one process at a time computes a key: the scan's warm
+// builds the graph while the advisory passes run, and two cold builds hold two program loads.
 func reconcileCallGraph(ctx context.Context, buildDir string, known []string, load func() (*LoadResult, error)) (reconcileGraph, error) {
 	dir := RunCacheDir(ctx)
 	key := reconcileKey(ctx, buildDir, known)
 	if dir != "" {
-		if b, err := os.ReadFile(runCachePath(dir, "reconcile", key)); err == nil {
+		path := runCachePath(dir, "reconcile", key)
+		if b, err := os.ReadFile(path); err == nil {
 			return decodeReconcileGraph(b)
+		}
+		if unlock := lockRunCacheEntry(ctx, path); unlock != nil {
+			defer unlock()
+			if b, err := os.ReadFile(path); err == nil {
+				return decodeReconcileGraph(b)
+			}
+		} else if err := ctx.Err(); err != nil {
+			return reconcileGraph{}, err
 		}
 	}
 	b, err := computeReconcileGraph(load, known)

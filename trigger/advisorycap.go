@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"time"
 
@@ -46,6 +47,81 @@ func withAdvisoryTimeLimit(analysis context.Context) (context.Context, context.C
 		return analysis, func() {}
 	}
 	return context.WithTimeoutCause(analysis, limit, errAdvisoryTimeLimit)
+}
+
+// advisoryCapPoll is how often, while the scan's warm runs, an advisory's time limit asks whether
+// the advisory is waiting on another process's compute.
+var advisoryCapPoll = 100 * time.Millisecond
+
+// withAdvisoryTimeLimitDuringWarm is withAdvisoryTimeLimit counted from now, less the time the
+// advisory spends waiting on another process's compute of a shared run-cache entry while the scan's
+// warm runs: while warm is open, each advisoryCapPoll for which
+// waiting reported true at its start does not count. Once warm is closed every moment counts, so a
+// waiting that stays true, as a marker a killed process left behind does, exempts nothing past the
+// warm. A nil waiting exempts nothing. The limit is checked once per advisoryCapPoll while warm is
+// open, so an analysis may run up to that much past it.
+func withAdvisoryTimeLimitDuringWarm(analysis context.Context, warm <-chan struct{}, waiting func() bool) (context.Context, context.CancelFunc) {
+	select {
+	case <-warm:
+		return withAdvisoryTimeLimit(analysis)
+	default:
+	}
+	limit := advisoryTimeLimit(analysis)
+	if limit <= 0 || waiting == nil {
+		return withAdvisoryTimeLimit(analysis)
+	}
+	capped, cancel := context.WithCancelCause(analysis)
+	poll := advisoryCapPoll
+	go func() {
+		left, last, paused := limit, time.Now(), waiting()
+		tick := time.NewTicker(poll)
+		defer tick.Stop()
+		// spend charges the time since last unless it was spent waiting.
+		spend := func() {
+			now := time.Now()
+			if !paused {
+				left -= now.Sub(last)
+			}
+			last = now
+		}
+		for {
+			select {
+			case <-capped.Done():
+				return
+			case <-warm:
+				spend()
+				t := time.NewTimer(max(left, 0))
+				defer t.Stop()
+				select {
+				case <-t.C:
+					cancel(errAdvisoryTimeLimit)
+				case <-capped.Done():
+				}
+				return
+			case <-tick.C:
+				spend()
+				if left <= 0 {
+					cancel(errAdvisoryTimeLimit)
+					return
+				}
+				paused = waiting()
+			}
+		}
+	}()
+	return capped, func() { cancel(context.Canceled) }
+}
+
+// lockWaitMarkerPresent is the waiting withAdvisoryTimeLimitDuringWarm reads for an advisory whose
+// plugin calls carry marker (plugin.WithLockWaitMarker): whether one of them is waiting on another
+// process's compute of a run cache entry. An empty marker is nil, which exempts nothing.
+func lockWaitMarkerPresent(marker string) func() bool {
+	if marker == "" {
+		return nil
+	}
+	return func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	}
 }
 
 // cappedError reports an advisory whose analysis ran past the per-advisory time limit. Its

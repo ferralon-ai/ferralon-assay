@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -889,5 +890,38 @@ func TestGovulncheckFailureEntryIsolation(t *testing.T) {
 		if err != nil || string(out) != stream {
 			t.Errorf("got %q, %v; want the stored stream", out, err)
 		}
+	})
+}
+
+// TestRunCacheKeysIgnoreLockWaitMarker pins that two plugin calls over the same build whose
+// environments differ only in their lock-wait marker derive the same run cache keys, whether the
+// marker reached the process environment or the captured build environment: a marker that reached a
+// key would give every advisory its own entries, and none would reuse the warm's.
+func TestRunCacheKeysIgnoreLockWaitMarker(t *testing.T) {
+	buildDir := t.TempDir()
+	keys := func(marker string) [][]string {
+		t.Setenv(LockWaitMarkerEnv, marker)
+		bare := context.Background()
+		captured := WithBuildEnviron(bare, os.Environ())
+		return [][]string{
+			loadCacheKey(bare, buildDir),
+			reconcileKey(bare, buildDir, []string{"example.com/m.F"}),
+			buildEnv(bare, BuildEnviron(bare)),
+			buildEnv(captured, BuildEnviron(captured)),
+		}
+	}
+	a, b := keys("/tmp/assay-lock-wait-1/0"), keys("/tmp/assay-lock-wait-1/7")
+	for i := range a {
+		if !slices.Equal(a[i], b[i]) {
+			t.Errorf("key %d differs between two lock-wait markers; marker entries in it: %q, %q", i, markerEntries(a[i]), markerEntries(b[i]))
+		}
+	}
+}
+
+// markerEntries is the lock-wait marker entries in key: what a failure names, rather than the whole
+// environment the key carries.
+func markerEntries(key []string) []string {
+	return slices.DeleteFunc(slices.Clone(key), func(kv string) bool {
+		return !strings.HasPrefix(kv, LockWaitMarkerEnv+"=")
 	})
 }

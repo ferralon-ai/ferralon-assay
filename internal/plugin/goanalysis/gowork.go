@@ -29,11 +29,10 @@ func goWork(ctx context.Context) string {
 }
 
 // buildEnv returns base with GOWORK set to the build's, so a go command run under it loads the
-// build's workspace and no other. The go command reads the last of duplicate keys.
+// build's workspace and no other. The go command reads the last of duplicate keys. The lock-wait
+// marker is left out (withoutLockWaitMarker): it is no input to the build.
 func buildEnv(ctx context.Context, base []string) []string {
-	out := make([]string, len(base), len(base)+1)
-	copy(out, base)
-	return append(out, "GOWORK="+goWork(ctx))
+	return append(withoutLockWaitMarker(base), "GOWORK="+goWork(ctx))
 }
 
 // analyzerEnv is buildEnv over the analyzer's own environment: the environment every go command and

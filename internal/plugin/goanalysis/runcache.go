@@ -10,8 +10,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/ferralon-ai/ferralon-assay/internal/brand"
 )
 
 type runCacheDirKey struct{}
@@ -32,16 +36,43 @@ func RunCacheDir(ctx context.Context) string {
 	return dir
 }
 
+type lockWaitMarkerKey struct{}
+
+// LockWaitMarkerEnv is the environment variable the host hands each plugin call its lock-wait
+// marker in (plugin.WithLockWaitMarker).
+const LockWaitMarkerEnv = brand.EnvPrefix + "_GO_LOCK_WAIT_MARKER"
+
+// withoutLockWaitMarker returns env less any LockWaitMarkerEnv entry. The marker differs per
+// advisory, so an environment that carried it into a run cache key would give every advisory its
+// own keys and share nothing.
+func withoutLockWaitMarker(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		return strings.HasPrefix(kv, LockWaitMarkerEnv+"=")
+	})
+}
+
+// WithLockWaitMarker returns ctx carrying path, the file a wait on another process's compute of a
+// run cache entry creates when it starts and removes when it ends (see plugin.WithLockWaitMarker).
+// The host reads it to tell the time an advisory spent waiting on that compute from its own.
+func WithLockWaitMarker(ctx context.Context, path string) context.Context {
+	return context.WithValue(ctx, lockWaitMarkerKey{}, path)
+}
+
+// LockWaitMarker returns the lock-wait marker ctx carries, or "" when it carries none.
+func LockWaitMarker(ctx context.Context) string {
+	path, _ := ctx.Value(lockWaitMarkerKey{}).(string)
+	return path
+}
+
 // runCached returns the bytes compute produces for the given key, reusing an earlier result from the
 // run cache when one exists. A failed compute is never stored. A cache that cannot be read or written
 // degrades to computing, never to an error. Writes go through a rename so a concurrent reader sees
 // either nothing or a whole entry.
 //
-// One process at a time computes a key: the scan's two advisory passes run plugin processes side by
-// side, and two cold computes of a whole-tree result (a govulncheck run, a symbol index) hold twice
-// the memory to produce one entry. Only results kept in the run cache are covered: the reconcile call
-// graph is built outside it, so a first-pass request that loads the program would pair two loads.
-// A process that finds the key being computed waits for it and reads the entry; when the computing
+// One process at a time computes a key: the scan's warm and its two advisory passes run plugin
+// processes side by side, and two cold computes of a whole-tree result (a govulncheck run, a symbol
+// index) hold twice the memory to produce one entry. The reconcile call graph, written outside
+// runCached, takes the same lock (reconcileCallGraph). A process that finds the key being computed waits for it and reads the entry; when the computing
 // process fails or dies, the waiter computes it itself.
 func runCached(ctx context.Context, kind string, key []string, compute func() ([]byte, error)) ([]byte, error) {
 	dir := RunCacheDir(ctx)

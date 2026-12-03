@@ -229,11 +229,38 @@ func TestWarmRunCacheSkips(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := WarmRunCache(context.Background(), tt.store, caseID, tt.req, nil, tt.opts...)
+			got := WarmRunCache(context.Background(), tt.store, caseID, tt.req, tt.opts...)
 			if got.Done != tt.wantDone || got.Ran || got.Detail != tt.want {
 				t.Errorf("WarmRunCache = %+v, want done %v, not ran, %q", got, tt.wantDone, tt.want)
 			}
 		})
+	}
+}
+
+// TestWarmOverlaps pins that only a lane declaring it lets an advisory's analysis run alongside the
+// warm; every other build, and an advisory with no build, is held until the warm is done.
+func TestWarmOverlaps(t *testing.T) {
+	const caseID = "c1"
+	for _, tt := range []struct {
+		language string
+		want     bool
+	}{
+		{"go", true},
+		{"python", false},
+		{"js", false},
+		{"java", false},
+		{"", false},
+	} {
+		t.Run("language "+tt.language, func(t *testing.T) {
+			store := artifact.NewMemStore()
+			putJSON(t, store, caseID, artifact.TypeInventory, map[string]string{"language": tt.language, "build_dir": t.TempDir()})
+			if got := WarmOverlaps(store, caseID); got != tt.want {
+				t.Errorf("WarmOverlaps = %v, want %v", got, tt.want)
+			}
+		})
+	}
+	if WarmOverlaps(artifact.NewMemStore(), caseID) {
+		t.Error("WarmOverlaps = true with no inventory, want false")
 	}
 }
 
@@ -259,7 +286,7 @@ func TestWarmRunCachePython(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got := WarmRunCache(context.Background(), store, caseID, assessment.Request{Vulnerability: assessment.VulnRef{ID: "CVE-2024-0001"}}, nil, WithPlugin(plugin.Memoize(p)))
+	got := WarmRunCache(context.Background(), store, caseID, assessment.Request{Vulnerability: assessment.VulnRef{ID: "CVE-2024-0001"}}, WithPlugin(plugin.Memoize(p)))
 	if want := (WarmOutcome{Done: true, Ran: true, Detail: "Python build: callgraph=stored"}); got != want {
 		t.Errorf("WarmRunCache = %+v, want %+v", got, want)
 	}
@@ -341,7 +368,7 @@ func TestWarmRunCacheJS(t *testing.T) {
 				opts = append(opts, WithDependencyAcquisition(acq))
 			}
 
-			got := WarmRunCache(context.Background(), store, caseID, assessment.Request{Vulnerability: assessment.VulnRef{ID: "CVE-2024-0001"}}, nil, opts...)
+			got := WarmRunCache(context.Background(), store, caseID, assessment.Request{Vulnerability: assessment.VulnRef{ID: "CVE-2024-0001"}}, opts...)
 			if want := (WarmOutcome{Done: true, Ran: true, Detail: tt.wantDetail}); got != want {
 				t.Errorf("WarmRunCache = %+v, want %+v", got, want)
 			}
@@ -436,8 +463,8 @@ func TestWarmRunCacheGoLibraryEntrypoints(t *testing.T) {
 				opts = append(opts, WithLibraryEntrypoints(*tt.statement))
 			}
 
-			got := WarmRunCache(context.Background(), store, caseID, assessment.Request{Vulnerability: assessment.VulnRef{ID: "GO-2024-0001"}}, nil, opts...)
-			if want := (WarmOutcome{Done: true, Ran: true, Detail: "1 Go advisories: callgraph=stored"}); got != want {
+			got := WarmRunCache(context.Background(), store, caseID, assessment.Request{Vulnerability: assessment.VulnRef{ID: "GO-2024-0001"}}, opts...)
+			if want := (WarmOutcome{Done: true, Ran: true, Detail: "Go build: callgraph=stored"}); got != want {
 				t.Errorf("WarmRunCache = %+v, want %+v", got, want)
 			}
 			b, err := os.ReadFile(seen)

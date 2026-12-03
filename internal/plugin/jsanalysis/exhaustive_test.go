@@ -587,12 +587,36 @@ func TestEarlyExitChecksMatchBatchScan(t *testing.T) {
 			".yarn/cache/express-npm-4.18.2-abc123.zip": "PK",
 		})},
 		{"miss", with(nil)},
+		{"second yarn archive holds", with(map[string]string{
+			".yarn/cache/aaa-npm-1.0.0-abc123.zip":     "PK",
+			".yarn/cache/missing-npm-1.0.0-abc123.zip": "PK",
+		})},
+		{"yarn archive misses, node_modules holds", with(map[string]string{
+			".yarn/cache/aaa-npm-1.0.0-abc123.zip": "PK",
+			"node_modules/missing/package.json":    `{"name":"missing","version":"1.0.0"}`,
+		})},
+		{"second workspace node_modules holds", with(map[string]string{
+			"packages/a/node_modules/aaa/package.json":     `{"name":"aaa","version":"1.0.0"}`,
+			"packages/b/node_modules/missing/package.json": `{"name":"missing","version":"1.0.0"}`,
+		})},
 		{"package.json naming a coordinate", map[string]string{
 			"package.json": `{"name":"app","dependencies":{"express":"^4.18.0"}}`, "package-lock.json": batchWorkspaceLock,
 			"tools/package.json": `{"name":"tool","dependencies":{"express":"^4.18.0"}}`,
 		}},
+		{"second workspace package.json names the coordinate", map[string]string{
+			"package.json": `{"name":"app","dependencies":{"express":"^4.18.0"}}`,
+			"package-lock.json": `{"name":"app","lockfileVersion":3,"packages":{
+  "": {"name":"app","dependencies":{"express":"^4.18.0"}},
+  "aaa": {"name":"aaa"},
+  "tools": {"name":"tool","dependencies":{"express":"^4.18.0"}},
+  "node_modules/express": {"version":"4.18.2"},
+  "node_modules/aaa": {"resolved":"aaa","link":true},
+  "node_modules/tool": {"resolved":"tools","link":true}}}`,
+			"aaa/package.json":   `{"name":"aaa"}`,
+			"tools/package.json": `{"name":"tool","dependencies":{"express":"^4.18.0"}}`,
+		}},
 	}
-	coords := []string{"express", "EXPRESS", "missing", "app", "tool", "@acme/widget", ""}
+	coords := []string{"express", "EXPRESS", "missing", "aaa", "app", "tool", "@acme/widget", ""}
 	seen := map[string]map[bool]bool{"present": {}, "covers": {}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

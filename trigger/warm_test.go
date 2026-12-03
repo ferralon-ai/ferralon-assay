@@ -129,9 +129,19 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 		if got := h.warmCalls(); !slices.Equal(got, want) {
 			t.Errorf("warm calls = %+v, want %+v", got, want)
 		}
-		wantOrder := []string{"warm:GO-A-1", "GO-A-1", "GO-A-2", "warmed:GO-A-1", "warm-reported"}
-		if got := h.calls.order(); !slices.Equal(got, wantOrder) {
-			t.Errorf("calls = %v, want %v", got, wantOrder)
+		// The warm and GO-A-1's analysis start together, so either may record first.
+		order := h.calls.order()
+		if n := countOf(order, "warm:GO-A-1"); n != 1 {
+			t.Errorf("calls = %v, want warm:GO-A-1 once", order)
+		}
+		warmed, reported := slices.Index(order, "warmed:GO-A-1"), slices.Index(order, "warm-reported")
+		if warmed < 0 || reported < warmed {
+			t.Errorf("calls = %v, want warmed:GO-A-1 then warm-reported", order)
+		}
+		for _, id := range []string{"GO-A-1", "GO-A-2"} {
+			if i := slices.Index(order, id); i < 0 || i > warmed {
+				t.Errorf("calls = %v, want %s analysed before the warm is done", order, id)
+			}
 		}
 		if n := countOf(h.phases, "warm"); n != 1 {
 			t.Errorf("warm phase reported %d times, want 1: %v", n, h.phases)
@@ -139,14 +149,19 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 	})
 
 	// A Python build's lane does not declare overlap (pipeline.WarmOverlaps), so its advisories are
-	// held until the warm is done. The warm holds until an advisory is analysed, or 300ms: a held
-	// advisory is analysed only after it.
+	// held until the warm is done. The warm holds until an advisory is analysed, or 2s: a held
+	// advisory is never analysed during it, so the warm reaches its 2s.
 	t.Run("held until done for a Python build", func(t *testing.T) {
 		h := newWarmHarness(t)
 		h.lang = "python"
+		var analysedDuringWarm bool
 		h.fakeWarm(t, func(ctx context.Context, _ string) {
-			deadline := time.After(300 * time.Millisecond)
-			for !slices.Contains(h.calls.order(), "GO-A-1") {
+			deadline := time.After(2 * time.Second)
+			for {
+				if slices.Contains(h.calls.order(), "GO-A-1") {
+					analysedDuringWarm = true
+					return
+				}
 				select {
 				case <-deadline:
 					return
@@ -156,6 +171,9 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 		}, done)
 		h.run(t, "GO-D-1", "GO-A-1", "GO-A-2")
 		order := h.calls.order()
+		if analysedDuringWarm {
+			t.Fatalf("calls = %v, want no advisory analysed during the warm", order)
+		}
 		warmed := slices.Index(order, "warmed:GO-A-1")
 		if warmed < 0 {
 			t.Fatalf("calls = %v, want the warm to run for GO-A-1", order)

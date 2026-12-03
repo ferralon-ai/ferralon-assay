@@ -596,6 +596,11 @@ type WarmRunCacheRequest struct {
 	GoToolchainFloor   string              `json:"go_toolchain_floor,omitempty"`
 	LibraryEntrypoints *LibraryEntrypoints `json:"library_entrypoints,omitempty"`
 	Strict             bool                `json:"strict,omitempty"`
+	// DependencyCache is as on ReachabilityRequest; empty, a lane that reads dependency code warms
+	// nothing it keys by it.
+	DependencyCache string `json:"dependency_cache,omitempty"`
+	// EntryOverride is as on ReachabilityRequest. It is additive on the wire, as there.
+	EntryOverride *EntryOverride `json:"entry_override,omitempty"`
 }
 
 // WarmRunCacheResult says what a warm did with each kind of entry it covers, for the host's log

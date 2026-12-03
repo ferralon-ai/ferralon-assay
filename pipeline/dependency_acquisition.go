@@ -685,12 +685,18 @@ func (s dependencyAcquisition) Run(ctx context.Context, c *assessment.Assessment
 	if err != nil {
 		return err
 	}
-	if buildDir == "" || language != checkout.LangJS || s.plugin.Language() != language {
+	if !acquiresFor(buildDir, language, s.plugin) {
 		return nil
 	}
 	res := s.acq.result(ctx, buildDir, checkoutRoot, s.plugin)
 	_, err = PutArtifact(store, c, s.Name(), TypeDependencyAcquisition, "npm", res)
 	return err
+}
+
+// acquiresFor reports whether dependency_acquisition runs for a build of language at buildDir
+// analysed by p: a JS build whose plugin is the JS lane.
+func acquiresFor(buildDir, language string, p plugin.LanguagePlugin) bool {
+	return buildDir != "" && language == checkout.LangJS && p.Language() == language
 }
 
 // inventoryBuildLanguage returns the inventory's build dir, the workspace plan's root, and the
@@ -728,7 +734,16 @@ func (a *dependencyAcquirer) cacheFor(store artifact.Store, caseID string) strin
 		return ""
 	}
 	res, ok := DependencyAcquisitionOf(store, caseID)
-	if !ok || res.Fallback != nil {
+	if !ok {
+		return ""
+	}
+	return a.cacheOf(res)
+}
+
+// cacheOf is the dependency cache the JS lane reads after an acquisition that returned res: none
+// after a fallback.
+func (a *dependencyAcquirer) cacheOf(res DependencyAcquisitionResult) string {
+	if res.Fallback != nil {
 		return ""
 	}
 	return a.cfg.CacheDir

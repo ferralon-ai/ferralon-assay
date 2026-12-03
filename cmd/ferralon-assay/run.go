@@ -671,6 +671,9 @@ func (f *runFlags) osvWorkSetEnabled() (bool, error) {
 	return v, nil
 }
 
+// stageWorkSet names the work-set phase in the Report stage timings.
+const stageWorkSet = "work_set"
+
 // scanWorkSet resolves the work set for a SCAN-path run (baseline / pr-inherit): the opted-in house
 // canaries, widened with the ids of the declared advisory policy that match the repository's own
 // dependencies when a policy is declared, or otherwise OPTIONALLY with the advisories OSV.dev
@@ -716,7 +719,9 @@ func (f *runFlags) scanWorkSet(ctx context.Context, acq *acquired) (workSet, err
 		return workSet{}, err
 	}
 	acq.strict = mode.Strictness == report.StrictnessStrict
+	stopTimer := pipeline.TimeStage(ctx, stageWorkSet)
 	ws := selectWorkSet(ctx, acq, f.corpusReader, f.resolvedSource, f.resolvedPolicy, enabled, &trigger.HTTPOSVClient{})
+	stopTimer()
 	if ctx.Err() != nil {
 		if len(ws.advisories) == 0 {
 			return workSet{}, fmt.Errorf("the scan stopped while choosing advisories, before any was chosen: %w", context.Cause(ctx))

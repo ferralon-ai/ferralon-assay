@@ -33,6 +33,43 @@ type warmHarness struct {
 	phases   []string
 	// lang is the build's language as the checkout reports it; "go" when empty.
 	lang string
+	// after holds an advisory's analysis until the warm is called for another: a Go build's
+	// analysis overlaps the warm, so without it the run may return, and cancel the warm, before
+	// the warm starts.
+	after   map[string]string
+	started map[string]chan struct{}
+}
+
+// warmStarted is closed once the warm is called for id.
+func (h *warmHarness) warmStarted(id string) chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.started == nil {
+		h.started = map[string]chan struct{}{}
+	}
+	ch, ok := h.started[id]
+	if !ok {
+		ch = make(chan struct{})
+		h.started[id] = ch
+	}
+	return ch
+}
+
+// warmGatedPlugin is stoppingPlugin with the analysis of each advisory in h.after held until the
+// warm is called for the advisory it names.
+type warmGatedPlugin struct {
+	stoppingPlugin
+	h *warmHarness
+}
+
+func (p warmGatedPlugin) Reachability(ctx context.Context, req plugin.ReachabilityRequest) (plugin.ReachabilityResult, error) {
+	if w, ok := p.h.after[req.VulnID]; ok && !req.MatchOnly {
+		select {
+		case <-p.h.warmStarted(w):
+		case <-ctx.Done():
+		}
+	}
+	return p.stoppingPlugin.Reachability(ctx, req)
 }
 
 func newWarmHarness(t *testing.T) *warmHarness {
@@ -65,6 +102,9 @@ func (h *warmHarness) fakeWarm(t *testing.T, hold func(ctx context.Context, id s
 		h.warms = append(h.warms, warmCall{id: req.Vulnerability.ID, deadline: deadline, scan: plugin.HasScanContext(ctx)})
 		h.mu.Unlock()
 		h.calls.add("warm:" + req.Vulnerability.ID)
+		if ch := h.warmStarted(req.Vulnerability.ID); !isClosed(ch) {
+			close(ch)
+		}
 		if hold != nil {
 			hold(ctx, req.Vulnerability.ID)
 		}
@@ -75,11 +115,11 @@ func (h *warmHarness) fakeWarm(t *testing.T, hold func(ctx context.Context, id s
 
 func (h *warmHarness) run(t *testing.T, order ...string) *report.Report {
 	t.Helper()
-	p := stoppingPlugin{
+	p := warmGatedPlugin{stoppingPlugin: stoppingPlugin{
 		refutingGoPlugin: refutingGoPlugin{inventory: plugin.Complete()},
 		stopAt:           "never",
 		calls:            h.calls,
-	}
+	}, h: h}
 	lang := h.lang
 	if lang == "" {
 		lang = "go"
@@ -113,6 +153,7 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 	// the warm would never reach them.
 	t.Run("once, alongside the analysis", func(t *testing.T) {
 		h := newWarmHarness(t)
+		h.after = map[string]string{"GO-A-2": "GO-A-1"}
 		h.fakeWarm(t, func(ctx context.Context, _ string) {
 			deadline := time.After(2 * time.Second)
 			for !slices.Contains(h.calls.order(), "GO-A-2") {
@@ -187,6 +228,7 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 
 	t.Run("retried on the next advisory until done", func(t *testing.T) {
 		h := newWarmHarness(t)
+		h.after = map[string]string{"GO-A-3": "GO-A-2"}
 		h.fakeWarm(t, nil, func(id string) pipeline.WarmOutcome {
 			if id == "GO-A-1" {
 				return pipeline.WarmOutcome{Detail: "skipped: not a Go advisory"}
@@ -218,6 +260,7 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 	// it: the warm ends with the scan, and an advisory not analysed by then is cut short.
 	t.Run("a stop during the warm ends it with the scan", func(t *testing.T) {
 		h := newWarmHarness(t)
+		h.after = map[string]string{"GO-A-2": "GO-A-1"}
 		var stopped bool
 		h.fakeWarm(t, func(ctx context.Context, _ string) {
 			deadline := time.After(2 * time.Second)
@@ -244,6 +287,7 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 // analysis context stays live.
 func TestBaseline_ScanContextEndsWithRun(t *testing.T) {
 	h := newWarmHarness(t)
+	h.after = map[string]string{"GO-A-1": "GO-A-1"}
 	var scoped context.Context
 	h.fakeWarm(t, func(ctx context.Context, _ string) {
 		var cancel context.CancelFunc
@@ -262,6 +306,15 @@ func TestBaseline_ScanContextEndsWithRun(t *testing.T) {
 	}
 	if err := h.analysis.Err(); err != nil {
 		t.Errorf("the caller's analysis context ended: %v", err)
+	}
+}
+
+func isClosed(ch chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
 

@@ -17,7 +17,7 @@ import (
 //
 // Without a dependency cache every advisory builds its graph uncached, so there is nothing to
 // warm. Nothing is stored for a fill that fails; the advisory then builds it as it would have
-// without the warm. An override the lane refuses fails only its own fill, after the two that do
+// without the warm. An override the lane refuses fails only its own fill, after the fills that do
 // not read it: Reachability then refuses it, while the other ops still read the warmed graphs.
 func WarmRunCache(ctx context.Context, req plugin.WarmRunCacheRequest) (plugin.WarmRunCacheResult, error) {
 	var res plugin.WarmRunCacheResult

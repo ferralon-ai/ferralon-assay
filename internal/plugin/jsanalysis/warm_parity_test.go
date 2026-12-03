@@ -284,9 +284,13 @@ func TestWarmRunCacheVersionsParity(t *testing.T) {
 		for _, strict := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, strict %v", tc.name, strict), func(t *testing.T) {
 				req := plugin.ResolveVersionsRequest{BuildDir: f.dir, Strict: strict}
+				coldCounts := countComputes(t)
 				cold, err := ResolveDependencyVersions(WithRunCacheDir(context.Background(), t.TempDir()), req)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if coldCounts["installsurfaces"] < 1 {
+					t.Fatal("the cold ResolveDependencyVersions computed no install surfaces; the fixture no longer exercises the shared entry")
 				}
 
 				warmDir := t.TempDir()

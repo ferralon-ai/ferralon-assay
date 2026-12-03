@@ -260,12 +260,12 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 		areq := assessment.Request{Vulnerability: adv, Codebase: req.Codebase}
 		st, assessmentID, stopped, err := passes.assess(i)
 		if stopped {
-			b.AddFinding(cutShortFinding(adv))
+			b.AddFinding(cutShortFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...)))
 			cut++
 			continue
 		}
 		if limit, ok := cappedBy(err); ok {
-			b.AddFinding(cappedFinding(adv, limit))
+			b.AddFinding(cappedFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...), limit))
 			capped = true
 			continue
 		}
@@ -273,7 +273,7 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 			// One advisory's analysis failing must not abort the scan: a run with no Report
 			// renders downstream as a run with no findings. The advisories that resolved keep
 			// their verdicts, and the one that did not gets an undetermined row.
-			b.AddFinding(assessFailureFinding(adv, err))
+			b.AddFinding(assessFailureFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...), err))
 			b.AddPartiality(assessFailureNote(adv, err))
 			continue
 		}

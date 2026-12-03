@@ -160,6 +160,8 @@ func TestMemoizeResolveVersionsBatch(t *testing.T) {
 func TestMemoizeResolveVersionsBatchSeedsPerName(t *testing.T) {
 	ctx := context.Background()
 	coords := []string{"a", "b", "c"}
+	// spellings normalize to one another, and a coordinate repeats: each is its own per-name request.
+	spellings := []string{"%40acme%2Fwidget", "@acme/widget", "EXPRESS", "express", "express"}
 	tests := []struct {
 		name       string
 		batch      ResolveVersionsBatchRequest
@@ -170,6 +172,7 @@ func TestMemoizeResolveVersionsBatchSeedsPerName(t *testing.T) {
 	}{
 		{name: "every coordinate", batch: ResolveVersionsBatchRequest{BuildDir: "/src", Coordinates: coords}, wantHit: coords},
 		{name: "strict", batch: ResolveVersionsBatchRequest{BuildDir: "/src", Coordinates: coords, Strict: true}, wantHit: coords},
+		{name: "coordinate spellings", batch: ResolveVersionsBatchRequest{BuildDir: "/src", Coordinates: spellings}, wantHit: spellings},
 		{name: "partial answer", batch: ResolveVersionsBatchRequest{BuildDir: "/src", Coordinates: coords}, inner: &batchingPlugin{omit: "b"}, wantMissed: coords},
 		{name: "batch error", batch: ResolveVersionsBatchRequest{BuildDir: "/src", Coordinates: coords}, inner: &batchingPlugin{err: errors.New("boom")}, wantMissed: coords},
 		{name: "existing entry stays", batch: ResolveVersionsBatchRequest{BuildDir: "/src", Coordinates: coords}, before: "b", wantHit: []string{"a", "c"}, wantMissed: []string{"b"}},

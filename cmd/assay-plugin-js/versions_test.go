@@ -12,11 +12,13 @@ import (
 	"github.com/ferralon-ai/ferralon-assay/plugin"
 )
 
-// versionsLock installs express, and cookie at two versions, so the coordinates hold a
-// single-version name, a multi-version name and a name the build does not hold.
+// versionsLock installs express, cookie at two versions and a scoped package, so the coordinates
+// hold a single-version name, a multi-version name, a scoped name and a name the build does not
+// hold.
 const versionsLock = `{"name":"app","lockfileVersion":3,"packages":{
   "": {"name":"app","version":"1.0.0","dependencies":{"express":"^4.18.0"}},
   "node_modules/express": {"version":"4.18.2"},
+  "node_modules/@acme/widget": {"version":"2.0.0"},
   "node_modules/cookie": {"version":"0.7.1"},
   "node_modules/express/node_modules/cookie": {"version":"0.5.0"}}}`
 
@@ -38,7 +40,10 @@ func versionsTrees() map[string]map[string]string {
 	}
 }
 
-var versionsCoordinates = []string{"express", "cookie", "pkg:npm/express@4.18.2", "missing"}
+// versionsCoordinates is the coordinates the version ops are asked about: found, multi-version,
+// PURL-shaped, not found, and spellings a per-name request may use that normalize to another, a
+// percent-encoded scope and a different case, with a coordinate repeated.
+var versionsCoordinates = []string{"express", "cookie", "pkg:npm/express@4.18.2", "missing", "%40acme%2Fwidget", "EXPRESS", "express"}
 
 // versionRequests is every version request asked of dir: each coordinate alone and all of them in a
 // batch, strict and not.
@@ -134,8 +139,9 @@ func (p *wirePlugin) ResolveDependencyVersionsBatch(_ context.Context, req plugi
 }
 
 // TestMemoSeedFromWireBatch pins the host memo's seed against the analyzer itself: after a batch,
-// every coordinate's per-name request finds the entry the batch seeded, so it never reaches the
-// analyzer, and that entry DeepEquals the analyzer's own per-name answer.
+// every coordinate's per-name request, in whatever spelling the batch was asked, finds the entry the
+// batch seeded, so it never reaches the analyzer, and that entry DeepEquals the analyzer's own
+// per-name answer.
 func TestMemoSeedFromWireBatch(t *testing.T) {
 	t.Setenv(envRunCacheDir, "")
 	for name, files := range versionsTrees() {
@@ -150,9 +156,13 @@ func TestMemoSeedFromWireBatch(t *testing.T) {
 				}
 				for _, c := range versionsCoordinates {
 					req := plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: c, Strict: strict}
+					before := analyzer.perName
 					got, err := memo.ResolveDependencyVersions(context.Background(), req)
 					if err != nil {
 						t.Fatal(err)
+					}
+					if n := analyzer.perName - before; n != 0 {
+						t.Errorf("the per-name request for %q reached the analyzer %d times after the batch, want 0", c, n)
 					}
 					want, err := analyzer.ResolveDependencyVersions(context.Background(), req)
 					if err != nil {
@@ -161,9 +171,6 @@ func TestMemoSeedFromWireBatch(t *testing.T) {
 					if !reflect.DeepEqual(got, want) {
 						t.Errorf("seeded %q:\n%+v\nwant the analyzer's per-name answer\n%+v", c, got, want)
 					}
-				}
-				if analyzer.perName != len(versionsCoordinates) {
-					t.Errorf("per-name requests reached the analyzer %d times, want only the %d direct asks", analyzer.perName, len(versionsCoordinates))
 				}
 			})
 		}

@@ -2,7 +2,7 @@
 
 This benchmark compares Assay's Go verdicts with govulncheck's on four open-source repositories. It asks one question. Of the advisories govulncheck marks `not_affected`, how many does Assay clear, and why does Assay leave each of the others uncleared? It also checks that Assay never clears an advisory that govulncheck finds reachable at the symbol level.
 
-Everything below is pinned, and the run reproduces from the commands given. This is the table and row ledger for ferralon-ai/tracker#858.
+Every input below is pinned. The `not_affected` denominators and the symbol-reachable sets come from the pinned inputs and reproduce exactly. Which advisories Assay reaches before its scan time limit depends on how fast the runner is, so the cleared and cut-short counts vary between runs and between runners.
 
 ## Pins
 
@@ -10,11 +10,11 @@ Everything below is pinned, and the run reproduces from the commands given. This
 |---|---|
 | Assay | ferralon-assay `fb239aa27be1092cb919afcaf8754ba8665eb6fa` |
 | govulncheck | `golang.org/x/vuln/cmd/govulncheck@v1.10.0` |
-| govulncheck database | a snapshot of `https://vuln.go.dev/vulndb.zip`, sha256 `a71565a40a0bd2bf5b1b46bcc333df3c4645ea7543c559d87350889c35702674`. Its `index/db.json` `modified` is `2026-11-24T15:56:00Z`. It is read with `-db file://`. |
+| govulncheck database | a snapshot of `https://vuln.go.dev/vulndb.zip`, sha256 `a71565a40a0bd2bf5b1b46bcc333df3c4645ea7543c559d87350889c35702674`. Its `index/db.json` `modified` is `2026-11-24T15:56:00Z`. That URL serves the current database, so a later download will not match this hash. The snapshot is unzipped into a directory and read with `-db file://`. |
 | Advisory corpus | `ferralon-ai/vulnerability-corpus@corpus-82421d783b11`, policy `full`. The bundle `full.jsonl.gz` has 169100 advisories, sha256 `1def2cd93f0c8ec52a5ac5e274aeec9be34d9d4cc651ac044626f62e0fd97485`. |
 | Build target | linux/amd64, `./...` from the repository root, cgo on, `GOTOOLCHAIN=local` |
-| Assay limits | defaults: 15m scan time limit (`SCAN_TIMEOUT=15m`) and the default per-advisory cap |
-| Runner | a local linux/amd64 VM with 8 CPUs and 12 GiB of memory, Go's default `GOMAXPROCS` |
+| Assay limits | defaults: a 15m scan time limit (`SCAN_TIMEOUT=15m`), of which 90s is held back for publishing the report, leaving 13m30s for analysis. The per-advisory cap is a third of the scan limit, 5m. |
+| Runner | an aarch64 Linux VM (Colima, `vz`) on Apple silicon, with 8 CPUs and 12 GiB of memory. The linux/amd64 image runs under Rosetta translation. `GOMAXPROCS` is unset, so Go uses all 8 CPUs. |
 
 | Repository | Commit | Declared toolchain (used by both tools) |
 |---|---|---|
@@ -54,19 +54,39 @@ RUN GOBIN=/usr/local/bin CGO_ENABLED=0 go install golang.org/x/vuln/cmd/govulnch
  && pkg-config --exists glib-2.0 gtk4 webkitgtk-6.0 libsoup-3.0 fuse && test -f /usr/include/fuse.h && echo cgo-deps-ok
 ```
 
-Build Assay at the pinned commit the same way the floor run builds it, then fetch and verify the corpus. The commands run from the Assay checkout, with `$BIN` as the output directory:
+Build the image and unpack the database snapshot on the host. Then start a container with the Assay checkout at the pinned commit mounted read-only. Every remaining command runs inside that container.
 
 ```sh
+docker build --platform linux/amd64 -t go-parity .        # the Dockerfile above
+echo "a71565a40a0bd2bf5b1b46bcc333df3c4645ea7543c559d87350889c35702674  vulndb.zip" | sha256sum -c -
+mkdir db && unzip -q vulndb.zip -d db
+docker run --rm -it --platform linux/amd64 \
+  -v "$PWD/ferralon-assay:/src:ro" -v "$PWD/db:/db:ro" -v "$PWD/out:/out" -v go-parity-work:/work \
+  go-parity bash
+```
+
+Inside the container:
+
+```sh
+BIN=/work/bin DB=/db COSIGN=/work/cosign FETCH=/work/corpus-fetch
+mkdir -p $BIN $COSIGN $FETCH
+```
+
+Build Assay and fetch and verify the corpus. The build runs from the Assay checkout. The corpus fetch runs from `/work`, because it runs git in its working directory:
+
+```sh
+cd /src
 ld="-s -w -X github.com/ferralon-ai/ferralon-assay/internal/brand.Version=main-fb239aa27be1"
 export GOFLAGS=-buildvcs=false GOTOOLCHAIN=local PATH=/usr/local/go1.26.10/bin:$PATH
 CGO_ENABLED=0 go build -trimpath -ldflags "$ld" -o $BIN/ferralon-assay ./cmd/ferralon-assay
 for lang in go python js java dotnet kotlin; do
   CGO_ENABLED=0 go build -trimpath -ldflags "$ld" -o $BIN/assay-plugin-$lang ./cmd/assay-plugin-$lang
 done
-DEST=$COSIGN bash scripts/install-cosign.sh
+cd /work
+DEST=$COSIGN bash /src/scripts/install-cosign.sh
 PATH=$COSIGN:$PATH DEST=$FETCH CORPUS_REPO=ferralon-ai/vulnerability-corpus CORPUS_REF=corpus-82421d783b11 \
   CORPUS_POLICY=full CORPUS_SIGNER_IDENTITY=ferralon-intel-publisher@ferralon.iam.gserviceaccount.com \
-  CORPUS_SIGNER_ISSUER=https://accounts.google.com GITHUB_OUTPUT=$FETCH/out bash scripts/fetch-corpus-bundle.sh
+  CORPUS_SIGNER_ISSUER=https://accounts.google.com GITHUB_OUTPUT=$FETCH/out bash /src/scripts/fetch-corpus-bundle.sh
 mkdir -p $BIN/corpus && mv $FETCH/full.jsonl.gz $FETCH/signals.json.gz $BIN/corpus/
 ```
 
@@ -77,15 +97,18 @@ These binaries were built in the image above, so the sha256 values reproduce onl
 | ferralon-assay | `57f1ec946b11418cdb3972b78157dad16d9bc794e3388862981b8149883ef72b` |
 | assay-plugin-go | `144f4fa2ebf00adeff034bb1dd4f9ce0014ae89f4e2d61cec8767568356ebcee` |
 
-For each repository, check out the pinned commit, put its declared toolchain first on `PATH`, and run both tools:
+Run both tools on each repository, one after another. For each one, set `NAME`, `OWNER_REPO`, `COMMIT` and `TOOLCHAIN` from the repository table:
 
 ```sh
-export GOTOOLCHAIN=local PATH=/usr/local/<toolchain>/bin:$BIN:$PATH
+REPO=/work/repos/$NAME OUT=/out/$NAME
+git clone -q --filter=blob:none https://github.com/$OWNER_REPO.git $REPO
+git -C $REPO checkout -q --detach $COMMIT
+export GOTOOLCHAIN=local PATH=/usr/local/$TOOLCHAIN/bin:$BIN:$PATH
 (cd $REPO && go mod download)
-BIN_DIR=$BIN TARGET_DIR=$REPO OUT_DIR=$OUT/assay POLICY=full SUBJECT_REPO=<owner/repo> REVISION= \
+BIN_DIR=$BIN TARGET_DIR=$REPO OUT_DIR=$OUT/assay POLICY=full SUBJECT_REPO=$OWNER_REPO REVISION= \
   MEASURE_PEAK=true SCAN_TIMEOUT=15m \
   CORPUS_SIGNER_IDENTITY=ferralon-intel-publisher@ferralon.iam.gserviceaccount.com \
-  CORPUS_SIGNER_ISSUER=https://accounts.google.com bash floor/scan.sh
+  CORPUS_SIGNER_ISSUER=https://accounts.google.com bash /src/floor/scan.sh
 cd $REPO
 govulncheck -db file://$DB -format openvex ./... > $OUT/govulncheck.openvex
 govulncheck -db file://$DB -format json    ./... > $OUT/govulncheck.json
@@ -99,23 +122,32 @@ govulncheck -db file://$DB -format json    ./... > $OUT/govulncheck.json
 
 ## Results
 
-| Repository | Assay rows | Assay verdicts (reachable / not exploitable / out of range / undetermined) | Cut short by the scan limit | govulncheck symbol-reachable advisories | govulncheck `not_affected` | Cleared by Assay | Peak RSS (GiB) |
+| Repository | Assay rows | Assay verdicts (`reachable_candidate` / `not_exploitable` / `disqualified` / `undetermined`) | Cut short by the scan limit | govulncheck symbol-reachable pairs | govulncheck `not_affected` | Cleared by Assay | Peak RSS (GiB) |
 |---|---|---|---|---|---|---|---|
-| alist | 430 | 0 / 5 / 238 / 187 | 185 | 92 | 59 | 3 | 9.1 |
-| kubeedge | 541 | 0 / 10 / 299 / 232 | 219 | 57 | 47 | 3 | 9.7 |
-| netbird | 450 | 0 / 32 / 331 / 87 | 84 | 24 | 16 | 1 | 9.9 |
-| **Total** | | | | | **122** | **7 (5.7%)** | |
+| alist | 430 | 0 / 5 / 238 / 187 | 185 | 99 | 59 | 3 | 9.1 |
+| kubeedge | 541 | 0 / 10 / 299 / 232 | 219 | 65 | 47 | 3 | 9.7 |
+| netbird | 450 | 0 / 32 / 331 / 87 | 84 | 25 | 16 | 1 | 9.9 |
+| **Total** | | | | **189** | **122** | **7 (5.7%)** | |
 | casdoor (not counted) | 435 | 0 / 0 / 0 / 435 | 435 | not measured | 4 | 0 | 8.2 |
 
 - Assay cleared 7 of govulncheck's 122 `not_affected` rows.
 - Of the other 115 rows:
-  - 114 were never assessed because the scan reached its 15m limit;
+  - 114 were never assessed because the scan reached its time limit;
   - 1 carries a named reason: netbird's GO-2024-2631 hit the per-advisory cap.
-- **Safety held.** Assay cleared no advisory that govulncheck reaches at the symbol level. Both tools exited 0 on all three repositories.
+- This run does not exercise the safety check. Assay assessed none of the 189 advisory and module pairs govulncheck finds symbol-reachable: 187 were cut short by the scan limit, and 2 (on alist) hit the per-advisory cap. Assay cleared none of them, but it never reached them either. The same reason explains the zero `reachable_candidate` column.
+- Both tools exited 0 on all three repositories.
 
-**Casdoor does not count as a measurement.** govulncheck's JSON run on casdoor was killed when the runner VM ran out of memory. The VM's kernel log shows `Out of memory: Killed process … (govulncheck)`. Without that output there is no symbol-reachable set to check Assay's clears against. Assay's own scan exited 0, but it reached the 15m limit before assessing any of casdoor's 435 advisories. That is a limit of the 12 GiB runner, not a verdict on either tool.
+**Where the scan time went.** The 15m scan limit is the binding constraint in this run. All four scans reached it, which leaves 13m30s for analysis after the publishing reserve. Most advisories are quick, but on each counted repository two or three ran for minutes. The scan stopped before it reached the rest. Assay's own timing lines show:
 
-**The 15m scan limit is the binding constraint on Go parity.** All four scans reached it. At the default limit, 114 of the 122 counted `not_affected` rows are never assessed, so Assay has nothing to clear them with. Each of those rows names the limit as its reason (`scan_cut_short`).
+| Repository | Run-cache warm | Advisories assessed | p50 | p95 | Slowest advisories |
+|---|---|---|---|---|---|
+| alist | 1m53s | 245 | 34ms | 1.09s | CVE-2026-111497 5m20s, CVE-2026-41176 5m01s, CVE-2023-44487 2m01s |
+| kubeedge | 3m05s | 322 | 294ms | 1.58s | CVE-2023-44487 3m45s, GHSA-pmqp-h87c-mr78 3m05s |
+| netbird | 3m07s | 366 | 193ms | 1.08s | GHSA-c5q2-7r4c-mv6g 5m01s, CVE-2023-44487 4m27s, CVE-2026-34040 3m37s |
+
+Three of those advisories hit the 5m per-advisory cap: alist's CVE-2026-111497 and CVE-2026-41176, and netbird's GHSA-c5q2-7r4c-mv6g (GO-2024-2631 above). These times were measured under Rosetta translation, and the host's swap was 41.4 of 43 GiB in use when the run started. A faster runner would reach more advisories before the limit. This run measures only the default limit, and it says nothing about how many rows a longer limit would clear.
+
+**Casdoor does not count as a measurement.** govulncheck's JSON run on casdoor was killed when the runner VM ran out of memory. The VM's kernel log shows `Out of memory: Killed process … (govulncheck)`. Without that output there is no symbol-reachable set to check Assay's clears against. Assay's scan failed in a different way. It exited 0, but it reached the time limit during disqualification discovery, before it assessed any advisory, so all 435 rows are cut short. Its log shows the reachability subprocess for CVE-2023-44487 killed during that phase. The kernel log records no out-of-memory kill for it; the only one is govulncheck's.
 
 ## Row ledger
 

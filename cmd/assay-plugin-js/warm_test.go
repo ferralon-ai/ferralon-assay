@@ -74,11 +74,11 @@ func roundTrip(t *testing.T, req plugin.Request) plugin.Response {
 }
 
 // warmedKinds is the run-cache entries the warm stores.
-var warmedKinds = []string{"index", "ingresses", "buildpackages", "callgraph", "installsurfaces"}
+var warmedKinds = []string{"index", "ingresses", "buildpackages", "versions", "callgraph", "installsurfaces"}
 
 // coldRequiredKinds is the warmed kinds the cold advisories must store, so the fixture exercises
-// each; installsurfaces is stored only by a warm.
-var coldRequiredKinds = []string{"index", "ingresses", "buildpackages", "callgraph"}
+// each.
+var coldRequiredKinds = warmedKinds
 
 // runCacheEntries is the warmed kinds' entries in dir, each by name with its file.
 func runCacheEntries(t *testing.T, dir string) map[string]os.FileInfo {
@@ -104,8 +104,9 @@ func runCacheEntries(t *testing.T, dir string) map[string]os.FileInfo {
 
 // TestWarmRunCacheKeyParityOverTheWire pins, over the protocol the host speaks and with the run
 // cache reaching the analyzer the way the host passes it, that every advisory op after a warm finds
-// the warm's call graphs and parse products: none is replaced and none is added, whatever the
-// advisory's own request fields hold, for each combination of strict and the entry override.
+// the warm's call graphs, parse products and version read: none is replaced and none is added,
+// whatever the advisory's own request fields hold, for each combination of strict and the entry
+// override.
 func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"package.json":      `{"name":"app","version":"1.0.0","dependencies":{"qs":"6.7.0"}}`,
@@ -124,10 +125,10 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 		override *plugin.EntryOverride
 		steps    int
 	}{
-		{"plain", false, nil, 4},
-		{"strict", true, nil, 5},
-		{"override, strict", true, &override, 6},
-		{"override, not strict", false, &override, 5},
+		{"plain", false, nil, 5},
+		{"strict", true, nil, 6},
+		{"override, strict", true, &override, 7},
+		{"override, not strict", false, &override, 6},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
 			advisories := func() {
@@ -139,6 +140,8 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 					{"GHSA-0000-0000-0002", "pkg:npm/qs", "", "qs.stringify", map[string]string{"node": "18"}},
 				} {
 					for _, req := range []plugin.Request{
+						{Op: plugin.OpResolveVersions, ResolveVersions: &plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: adv.pkg, Strict: scan.strict}},
+						{Op: plugin.OpResolveVersionsBatch, ResolveVersionsBatch: &plugin.ResolveVersionsBatchRequest{BuildDir: dir, Coordinates: []string{adv.purl, "qs"}, Strict: scan.strict}},
 						{Op: plugin.OpResolveSymbols, ResolveSymbols: &plugin.ResolveSymbolsRequest{BuildDir: dir, GoWork: "go.work", PURL: adv.purl, AdvisorySymbols: []string{adv.symbol},
 							VulnID: adv.vulnID, TargetEnv: adv.env, Package: adv.pkg, PackageVersions: []string{"6.7.0"}, DependencyCache: depCache}},
 						{Op: plugin.OpCallGraph, CallGraph: &plugin.CallGraphRequest{BuildDir: dir, GoWork: "go.work", Algorithm: "cha", DependencyCache: depCache, Strict: scan.strict}},

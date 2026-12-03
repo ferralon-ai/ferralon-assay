@@ -24,6 +24,9 @@ import (
 // the run's whole call graph, and decoding it again for each one dominates a large scan, so
 // SharedCallGraph hands the wrapper's callers one decode of it, behind a read-only CallGraphView.
 //
+// A ResolveDependencyVersionsBatch answer also fills the ResolveDependencyVersions entry of each
+// coordinate it covers, so the per-name calls that follow a batch cost nothing.
+//
 // Under a scan's context (WithScanContext), a memoized operation runs under that context rather than
 // its first caller's, so one advisory's time limit cannot keep the answer from the scan's other
 // advisories.
@@ -70,6 +73,15 @@ func memoized[Req, Res any](ctx context.Context, m *memoPlugin, op string, req R
 	return out, nil
 }
 
+// memoKey is the cache key of op over req.
+func memoKey(op string, req any) (string, error) {
+	enc, err := json.Marshal(req)
+	if err != nil {
+		return "", err
+	}
+	return op + "\x00" + string(enc), nil
+}
+
 // fill makes sure op's answer for req is in m's cache and returns its entry. Concurrent callers with
 // the same key wait for the first; if it fails, they each retry rather than inherit an error that may
 // belong to the first caller's context.
@@ -78,12 +90,11 @@ func memoized[Req, Res any](ctx context.Context, m *memoPlugin, op string, req R
 // nil, is the entry, which holds the answer if c.ok. Otherwise err is the wait's error or c holds the
 // answer.
 func fill[Req, Res any](ctx context.Context, m *memoPlugin, op string, req Req, run func(context.Context, Req) (Res, error)) (c *memoCall, res Res, ran bool, err error) {
-	enc, err := json.Marshal(req)
+	key, err := memoKey(op, req)
 	if err != nil {
 		res, err = run(ctx, req)
 		return nil, res, true, err
 	}
-	key := op + "\x00" + string(enc)
 	for {
 		m.mu.Lock()
 		call, found := m.calls[key]
@@ -188,7 +199,49 @@ func (m *memoPlugin) ResolveDependencyVersionsBatch(ctx context.Context, req Res
 	if !ok {
 		return ResolveVersionsBatchResult{}, ErrBatchUnsupported
 	}
-	return memoized(ctx, m, OpResolveVersionsBatch, req, b.ResolveDependencyVersionsBatch)
+	return memoized(ctx, m, OpResolveVersionsBatch, req, func(ctx context.Context, req ResolveVersionsBatchRequest) (ResolveVersionsBatchResult, error) {
+		res, err := b.ResolveDependencyVersionsBatch(ctx, req)
+		if err == nil {
+			m.seedVersions(req, res)
+		}
+		return res, err
+	})
+}
+
+// seedVersions files, for each coordinate of a batch, the answer ResolveDependencyVersions would
+// give for {BuildDir, Coordinate, Strict}, so the per-name calls that follow a batch hit the cache. An
+// answer that leaves a requested coordinate out seeds nothing, and an entry already there stays.
+func (m *memoPlugin) seedVersions(req ResolveVersionsBatchRequest, res ResolveVersionsBatchResult) {
+	type entry struct {
+		key     string
+		payload []byte
+	}
+	entries := make([]entry, 0, len(req.Coordinates))
+	for _, c := range req.Coordinates {
+		r, ok := res.Result(c)
+		if !ok {
+			return
+		}
+		key, err := memoKey(OpResolveVersions, ResolveVersionsRequest{BuildDir: req.BuildDir, Coordinate: c, Strict: req.Strict})
+		if err != nil {
+			return
+		}
+		payload, err := json.Marshal(r)
+		if err != nil {
+			return
+		}
+		entries = append(entries, entry{key, payload})
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range entries {
+		if _, found := m.calls[e.key]; found {
+			continue
+		}
+		call := &memoCall{done: make(chan struct{}), payload: e.payload, ok: true}
+		close(call.done)
+		m.calls[e.key] = call
+	}
 }
 
 func (m *memoPlugin) CallGraph(ctx context.Context, req CallGraphRequest) (CallGraphResult, error) {

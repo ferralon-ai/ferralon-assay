@@ -2,6 +2,7 @@ package jsanalysis
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,8 +11,9 @@ import (
 	"github.com/ferralon-ai/ferralon-assay/plugin"
 )
 
-// batchLock installs express once, cookie at two versions, and a scoped package, so a batch over
-// it holds a single-version name, a multi-version name and a scoped name.
+// batchLock installs express once, cookie at two versions, a scoped package and a legacy
+// upper-case name, so a batch over it holds a single-version name, a multi-version name, a scoped
+// name and a name whose lockfile spelling differs from its normalized one.
 const batchLock = `{
   "name": "app",
   "lockfileVersion": 3,
@@ -27,54 +29,105 @@ const batchLock = `{
   }
 }`
 
-// batchCoordinates covers found, multi-version, same-version-twice, scoped, differently-cased, an
-// upper-case lockfile name requested in both cases, percent-encoded scoped, PURL-shaped, not found
-// and empty coordinates.
+// batchPackageJSON declares what batchLock records for the root project, so the lock covers the tree.
+const batchPackageJSON = `{"name":"app","version":"1.0.0","dependencies":{"express":"^4.18.0"}}`
+
+// batchWorkspaceLock records the root and a tools workspace.
+const batchWorkspaceLock = `{"name":"app","lockfileVersion":3,"packages":{
+  "": {"name":"app","dependencies":{"express":"^4.18.0"}},
+  "tools": {"name":"tool","dependencies":{"express":"^4.18.0"}},
+  "node_modules/express": {"version":"4.18.2"},
+  "node_modules/tool": {"resolved":"tools","link":true}}}`
+
+// batchCoordinates covers found, differently-cased, multi-version, same-version-twice, scoped
+// (plain, differently cased, percent-encoded and PURL-shaped), an upper-case lockfile name
+// requested in both cases, a project's own name, not found and empty coordinates.
 var batchCoordinates = []string{
 	"express", "EXPRESS", "cookie", "left-pad", "@acme/widget", "@ACME/Widget", "%40acme%2Fwidget",
-	"pkg:npm/%40acme/widget@2.0.0", "JSONStream", "jsonstream", "missing", "",
+	"pkg:npm/%40acme/widget@2.0.0", "JSONStream", "jsonstream", "app", "tool", "missing", "",
 }
 
-// The batch answers, for every coordinate, the Found and Match the per-coordinate op gives, over
-// trees that read cleanly and trees that do not. A divergence is a coordinate whose work-set
-// decision would change.
+// The batch answers every coordinate with the result the per-coordinate op gives, over trees that
+// read cleanly and trees that do not, and the answer still holds after the wire. A divergence is a
+// coordinate whose work-set decision, or whose memoized per-name answer, would change.
 func TestResolveDependencyVersionsBatchMatchesPerCoordinate(t *testing.T) {
 	const whole = "FROM node:20\nWORKDIR /app\nCOPY . /app\nRUN npm install\n"
+	lock := map[string]string{"package.json": batchPackageJSON, "package-lock.json": batchLock}
+	with := func(extra map[string]string) map[string]string {
+		files := map[string]string{}
+		for k, v := range lock {
+			files[k] = v
+		}
+		for k, v := range extra {
+			files[k] = v
+		}
+		return files
+	}
 	tests := []struct {
 		name   string
 		files  map[string]string
 		strict bool
 	}{
-		{"lockfile with single, multi-version and scoped coordinates", map[string]string{"package-lock.json": batchLock}, false},
-		{"unparseable lockfile beside a readable one", map[string]string{"package-lock.json": batchLock, "sub/package-lock.json": "{not json"}, false},
-		{"installed copy of a coordinate the lock holds", map[string]string{"package-lock.json": batchLock, "node_modules/express/package.json": `{"name":"express","version":"4.19.0"}`}, false},
-		{"installed copy of a coordinate the lock lacks", map[string]string{"package-lock.json": batchLock, "node_modules/missing/package.json": `{"name":"missing","version":"1.0.0"}`}, false},
+		{"lockfile with single, multi-version, scoped and upper-case coordinates", with(nil), false},
+		{"unparseable lockfile beside a readable one", with(map[string]string{"sub/package-lock.json": "{not json"}), false},
+		{"installed copy of a coordinate the lock holds", with(map[string]string{"node_modules/express/package.json": `{"name":"express","version":"4.19.0"}`}), false},
+		{"installed copy of a coordinate the lock lacks", with(map[string]string{"node_modules/missing/package.json": `{"name":"missing","version":"1.0.0"}`}), false},
+		{"installed upper-case copy", with(map[string]string{"node_modules/JSONStream/package.json": `{"name":"JSONStream","version":"1.3.4"}`}), false},
+		{"yarn cache archive that could hold a coordinate", with(map[string]string{".yarn/cache/missing-npm-1.0.0-abc123.zip": "PK"}), false},
+		{"nested workspace the lock records", map[string]string{"package.json": `{"name":"app","dependencies":{"express":"^4.18.0"}}`, "package-lock.json": batchWorkspaceLock, "tools/package.json": `{"name":"tool","dependencies":{"express":"^4.18.0"}}`}, false},
+		{"nested project the lock does not record", with(map[string]string{"tools/package.json": `{"name":"tool","dependencies":{"express":"^4.18.0"}}`}), false},
 		{"no lockfile seeds the declared dependencies", map[string]string{"package.json": `{"name":"app","dependencies":{"express":"^4.18.0","@acme/widget":"^2.0.0"}}`}, false},
-		{"install under an assumption, not strict", map[string]string{"package-lock.json": batchLock, "Dockerfile": whole}, false},
-		{"install under an assumption, strict", map[string]string{"package-lock.json": batchLock, "Dockerfile": whole}, true},
+		{"install under an assumption, not strict", with(map[string]string{"Dockerfile": whole}), false},
+		{"install under an assumption, strict withholds", with(map[string]string{"Dockerfile": whole}), true},
 	}
+	var exhaustive, complete bool
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
 			dir := writeLockTree(t, tt.files)
-			got, err := ResolveDependencyVersionsBatch(context.Background(), plugin.ResolveVersionsBatchRequest{BuildDir: dir, Coordinates: batchCoordinates, Strict: tt.strict})
+			batch, err := ResolveDependencyVersionsBatch(ctx, plugin.ResolveVersionsBatchRequest{BuildDir: dir, Coordinates: batchCoordinates, Strict: tt.strict})
 			if err != nil {
 				t.Fatalf("ResolveDependencyVersionsBatch: %v", err)
 			}
-			if len(got.Matches) != len(batchCoordinates) {
-				t.Errorf("batch holds %d entries, want one per requested coordinate (%d)", len(got.Matches), len(batchCoordinates))
-			}
+			wire := roundTrip(t, batch)
 			for _, c := range batchCoordinates {
-				one, err := ResolveDependencyVersions(context.Background(), plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: c, Strict: tt.strict})
+				want, err := ResolveDependencyVersions(ctx, plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: c, Strict: tt.strict})
 				if err != nil {
 					t.Fatalf("ResolveDependencyVersions(%q): %v", c, err)
 				}
-				want := plugin.DependencyVersionMatch{Found: one.Found, Match: one.Match}
-				if !reflect.DeepEqual(got.Matches[c], want) {
-					t.Errorf("coordinate %q: batch = %+v, per-coordinate = %+v", c, got.Matches[c], want)
+				exhaustive = exhaustive || want.Exhaustive
+				complete = complete || want.MatchesComplete
+				got, ok := batch.Result(c)
+				if !ok {
+					t.Fatalf("coordinate %q has no entry in the batch", c)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("coordinate %q: rebuilt = %+v, per-coordinate = %+v", c, got, want)
+				}
+				gotWire, _ := wire.Result(c)
+				if !reflect.DeepEqual(gotWire, roundTrip(t, want)) {
+					t.Errorf("coordinate %q over the wire: rebuilt = %+v, per-coordinate = %+v", c, gotWire, roundTrip(t, want))
 				}
 			}
 		})
 	}
+	if !exhaustive || !complete {
+		t.Errorf("no fixture sets Exhaustive (%v) and MatchesComplete (%v): the comparison cannot see them", exhaustive, complete)
+	}
+}
+
+// roundTrip is v as the host decodes it from the plugin's JSON.
+func roundTrip[T any](t *testing.T, v T) T {
+	t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out T
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 // A coordinate installed at two versions is UNRESOLVED in the batch, and one installed twice at the

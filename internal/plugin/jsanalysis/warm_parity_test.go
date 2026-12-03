@@ -13,12 +13,16 @@ import (
 	"github.com/ferralon-ai/ferralon-assay/plugin"
 )
 
-// warmedKinds is the run-cache entries the warm stores: the build's parse products, the call graph,
-// and the install surfaces its dependency layout reads.
-var warmedKinds = []string{"index", "ingresses", "buildpackages", "callgraph", "installsurfaces"}
+// warmedKinds is the run-cache entries the warm stores: the build's parse products and version read,
+// the call graph, and the install surfaces the version read and the dependency layout read.
+var warmedKinds = []string{"index", "ingresses", "buildpackages", "versions", "callgraph", "installsurfaces"}
 
-// parseKinds is the build's parse products, which every fill of the warm stores first.
+// parseKinds is the build's parse products.
 var parseKinds = []string{"index", "ingresses", "buildpackages"}
+
+// buildKinds is the entries keyed by the build dir alone, its parse products and version read, which
+// every fill of the warm stores first.
+var buildKinds = append(slices.Clone(parseKinds), "versions")
 
 // warmAdvisory is one advisory's call-graph reads, every per-advisory request field set to that
 // advisory's value, so a field that reached a call-graph key would miss the warm.
@@ -53,14 +57,22 @@ func warmScans(t *testing.T) []warmScan {
 	return []warmScan{{name: "plain"}, {name: "strict", strict: true}, {name: "override, strict", strict: true, override: &o}, {name: "override, not strict", override: &o}}
 }
 
-// run runs a's ops in the order a scan does: symbol mapping, then reachability's shared call graph,
-// Reachability and ComputeTaint.
+// run runs a's ops in the order a scan does: the version reads, symbol mapping, then reachability's
+// shared call graph, Reachability and ComputeTaint.
 func (a warmAdvisory) run(t *testing.T, ctx context.Context, dir, depCache string, scan warmScan) {
 	t.Helper()
 	ops := []struct {
 		name string
 		do   func() error
 	}{
+		{"ResolveDependencyVersions", func() error {
+			_, err := ResolveDependencyVersions(ctx, plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: a.pkg, Strict: scan.strict})
+			return err
+		}},
+		{"ResolveDependencyVersionsBatch", func() error {
+			_, err := ResolveDependencyVersionsBatch(ctx, plugin.ResolveVersionsBatchRequest{BuildDir: dir, Coordinates: []string{a.purl, a.pkg}, Strict: scan.strict})
+			return err
+		}},
 		{"ResolveDependencySymbols", func() error {
 			_, err := ResolveDependencySymbols(ctx, plugin.ResolveSymbolsRequest{BuildDir: dir, GoWork: a.goWork, VulnID: a.vulnID, PURL: a.purl, AdvisorySymbols: []string{a.symbol},
 				TargetEnv: a.targetEnv, Package: a.pkg, PackageVersions: a.versions, DependencyCache: depCache})
@@ -110,7 +122,7 @@ func TestWarmRunCacheKeyParity(t *testing.T) {
 			for _, a := range warmAdvisories {
 				a.run(t, WithRunCacheDir(context.Background(), coldDir), f.dir, depCache, scan)
 			}
-			for _, k := range append([]string{"callgraph"}, parseKinds...) {
+			for _, k := range append([]string{"callgraph"}, buildKinds...) {
 				if cold[k] == 0 {
 					t.Fatalf("a cold advisory never computes %s; the fixture no longer exercises it", k)
 				}
@@ -150,8 +162,8 @@ func TestWarmRunCacheKeyParity(t *testing.T) {
 }
 
 // TestWarmRunCacheSteps pins the fills the warm runs for each combination of the scan-wide settings:
-// the parse products always, and no call graph without a dependency cache, where every advisory
-// builds its graph uncached.
+// the parse products and the version read always, and no call graph without a dependency cache,
+// where every advisory builds its graph uncached.
 func TestWarmRunCacheSteps(t *testing.T) {
 	f := qsFixture(t)
 	depCache := f.diskCache(t)
@@ -178,15 +190,15 @@ func TestWarmRunCacheSteps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := append(slices.Clone(parseSteps), tc.want...)
+			want := append(slices.Clone(buildSteps), tc.want...)
 			if got := stepsOf(res); !slices.Equal(got, want) {
 				t.Errorf("steps %v, want %v", got, want)
 			}
 			if n := len(entriesOf(t, cacheDir, []string{"callgraph"})); n != tc.wantStore {
 				t.Errorf("stored %d call graphs, want %d", n, tc.wantStore)
 			}
-			if n := len(entriesOf(t, cacheDir, parseKinds)); n != len(parseKinds) {
-				t.Errorf("stored %d parse products, want %d", n, len(parseKinds))
+			if n := len(entriesOf(t, cacheDir, buildKinds)); n != len(buildKinds) {
+				t.Errorf("stored %d parse products and version reads, want %d", n, len(buildKinds))
 			}
 		})
 	}
@@ -195,9 +207,9 @@ func TestWarmRunCacheSteps(t *testing.T) {
 // graphStored is a stored call-graph fill, as stepsOf renders it.
 const graphStored = "callgraph=" + plugin.WarmStored
 
-// parseSteps is the fills of the parse products, as stepsOf renders them, which open every warm of
-// a build that loads.
-var parseSteps = []string{"index=stored", "ingresses=stored", "buildpackages=stored"}
+// buildSteps is the fills of the parse products and the version read, as stepsOf renders them, which
+// open every warm of a build that loads.
+var buildSteps = []string{"index=stored", "ingresses=stored", "buildpackages=stored", "versions=stored"}
 
 // stepsOf renders each step of res as kind=outcome.
 func stepsOf(res plugin.WarmRunCacheResult) []string {
@@ -218,7 +230,7 @@ func TestWarmRunCacheRefusesOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := stepsOf(res), append(slices.Clone(parseSteps), graphStored, graphStored, "callgraph=failed"); !slices.Equal(got, want) {
+	if got, want := stepsOf(res), append(slices.Clone(buildSteps), graphStored, graphStored, "callgraph=failed"); !slices.Equal(got, want) {
 		t.Fatalf("steps %+v, want %v", res.Steps, want)
 	}
 	if n := len(entriesOf(t, cacheDir, []string{"callgraph"})); n != 2 {
@@ -239,7 +251,7 @@ func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := stepsOf(res), []string{"index=failed", "ingresses=failed", "buildpackages=failed", "callgraph=failed", "callgraph=failed"}; !slices.Equal(got, want) {
+	if got, want := stepsOf(res), []string{"index=failed", "ingresses=failed", "buildpackages=failed", "versions=failed", "callgraph=failed", "callgraph=failed"}; !slices.Equal(got, want) {
 		t.Fatalf("steps %+v: want every fill of a missing build to fail, %v", res.Steps, want)
 	}
 	if got := entriesOf(t, cacheDir, warmedKinds); len(got) != 0 {
@@ -255,7 +267,10 @@ func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
 	if _, err := ResolveDependencySymbols(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"callgraph", "index", "buildpackages"} {
+	if _, err := ResolveDependencyVersions(ctx, plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: req.Package, Strict: true}); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"callgraph", "index", "buildpackages", "versions"} {
 		if counts[k] != 1 || len(entriesOf(t, cacheDir, []string{k})) != 1 {
 			t.Errorf("the advisory computed %s %d times; want it computed and stored once", k, counts[k])
 		}
@@ -270,9 +285,10 @@ func TestWarmRunCacheNeedsRunCache(t *testing.T) {
 	}
 }
 
-// TestWarmRunCacheVersionsParity pins that the install surfaces the warm stores are the ones
-// ResolveDependencyVersions reads: after a warm, it computes no install-surfaces entry and answers
-// as it does from a cold cache, on builds whose lock selection the two could plausibly read apart.
+// TestWarmRunCacheVersionsParity pins that the version read and install surfaces the warm stores are
+// the ones ResolveDependencyVersions and its batch read: after a warm, neither computes either entry
+// and each answers as it does from a cold cache, on builds whose lock selection the two could
+// plausibly read apart.
 func TestWarmRunCacheVersionsParity(t *testing.T) {
 	nestedLock := `{"name":"tools","lockfileVersion":3,"requires":true,"packages":{"":{"name":"tools","dependencies":{"qs":"6.5.0"}},` +
 		`"node_modules/qs":{"version":"6.5.0","resolved":"https://registry.npmjs.org/qs/-/qs-6.5.0.tgz"}}}`
@@ -302,14 +318,21 @@ func TestWarmRunCacheVersionsParity(t *testing.T) {
 		depCache := f.diskCache(t)
 		for _, strict := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s, strict %v", tc.name, strict), func(t *testing.T) {
-				req := plugin.ResolveVersionsRequest{BuildDir: f.dir, Strict: strict}
+				req := plugin.ResolveVersionsRequest{BuildDir: f.dir, Coordinate: "qs", Strict: strict}
+				batchReq := plugin.ResolveVersionsBatchRequest{BuildDir: f.dir, Coordinates: []string{"qs", "body-parser", "missing"}, Strict: strict}
 				coldCounts := countComputes(t)
 				cold, err := ResolveDependencyVersions(WithRunCacheDir(context.Background(), t.TempDir()), req)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if coldCounts["installsurfaces"] < 1 {
-					t.Fatal("the cold ResolveDependencyVersions computed no install surfaces; the fixture no longer exercises the shared entry")
+				coldBatch, err := ResolveDependencyVersionsBatch(WithRunCacheDir(context.Background(), t.TempDir()), batchReq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, k := range []string{"installsurfaces", "versions"} {
+					if coldCounts[k] < 2 {
+						t.Fatalf("the cold reads computed %s %d times, want once each; the fixture no longer exercises the shared entry", k, coldCounts[k])
+					}
 				}
 
 				warmDir := t.TempDir()
@@ -317,19 +340,30 @@ func TestWarmRunCacheVersionsParity(t *testing.T) {
 				if _, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: strict}); err != nil {
 					t.Fatal(err)
 				}
-				if len(entriesOf(t, warmDir, []string{"installsurfaces"})) == 0 {
-					t.Fatal("the warm stored no install surfaces; the fixture no longer exercises the shared entry")
+				for _, k := range []string{"installsurfaces", "versions"} {
+					if len(entriesOf(t, warmDir, []string{k})) == 0 {
+						t.Fatalf("the warm stored no %s; the fixture no longer exercises the shared entry", k)
+					}
 				}
 				counts := countComputes(t)
 				warm, err := ResolveDependencyVersions(ctx, req)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if counts["installsurfaces"] != 0 {
-					t.Errorf("ResolveDependencyVersions computed install surfaces %d times after the warm", counts["installsurfaces"])
+				warmBatch, err := ResolveDependencyVersionsBatch(ctx, batchReq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, k := range []string{"installsurfaces", "versions"} {
+					if counts[k] != 0 {
+						t.Errorf("the version reads computed %s %d times after the warm", k, counts[k])
+					}
 				}
 				if !reflect.DeepEqual(warm, cold) {
 					t.Errorf("after the warm:\n%+v\nwant the cold answer:\n%+v", warm, cold)
+				}
+				if !reflect.DeepEqual(warmBatch, coldBatch) {
+					t.Errorf("batch after the warm:\n%+v\nwant the cold answer:\n%+v", warmBatch, coldBatch)
 				}
 			})
 		}

@@ -12,8 +12,9 @@ import (
 // reads it by, with the arguments the advisory passes, so the advisory finds it under the same key.
 //
 // The build's parse products depend on nothing else: the symbol index ResolveDependencySymbols
-// reads ("index"), the ingresses Reachability and ComputeTaint read ("ingresses"), and the build
-// packages ResolveDependencySymbols reads ("buildpackages").
+// reads ("index"), the ingresses Reachability and ComputeTaint read ("ingresses"), the build
+// packages ResolveDependencySymbols reads ("buildpackages"), and the version read
+// ResolveDependencyVersions and its batch read whatever the coordinate and strict ("versions").
 //
 // The "callgraph" entries are filled through callGraphAndClosure:
 //
@@ -43,6 +44,8 @@ func WarmRunCache(ctx context.Context, req plugin.WarmRunCacheRequest) (plugin.W
 	step("ingresses", err)
 	_, err = buildPackagesFor(ctx, req.BuildDir)
 	step("buildpackages", err)
+	_, err = versionTreeFor(ctx, req.BuildDir)
+	step("versions", err)
 	if req.DependencyCache == "" {
 		res.Steps = append(res.Steps, plugin.WarmStep{Kind: "callgraph", Outcome: plugin.WarmSkipped, Detail: "no dependency cache"})
 		return res, nil

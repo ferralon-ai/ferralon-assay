@@ -85,8 +85,9 @@ func warmPython(ctx context.Context, cfg *AssessConfig, _ artifact.Store, _, bui
 	return warmed(res, supported, err, "Python build")
 }
 
-// warmJS warms the call graphs every advisory of a JS build reads; they are keyed by the build, its
-// dependency cache, the entry override and strict, none of which depends on the advisory.
+// warmJS warms what every advisory of a JS build reads: the build's symbol index, ingresses and
+// build packages, keyed by the build alone, and the call graphs, keyed by the build, its dependency
+// cache, the entry override and strict. None of these depends on the advisory.
 //
 // The dependency cache is the one symbol mapping and reachability read: the acquisition's, from the
 // result dependency_acquisition records for each advisory. Under the scan's context that result is

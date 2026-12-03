@@ -618,7 +618,7 @@ type WarmStep struct {
 }
 
 const (
-	// WarmStored: the entry is in the run cache.
+	// WarmStored: the entry was computed and offered to the run cache.
 	WarmStored = "stored"
 	// WarmFailed: its compute failed, so nothing was stored and an advisory computes it lazily.
 	WarmFailed = "failed"

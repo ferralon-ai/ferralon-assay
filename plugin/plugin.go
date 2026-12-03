@@ -429,6 +429,9 @@ type ResolveSymbolsRequest struct {
 	// DependencyCache is a store of lock-pinned dependency tarballs the host verified for this
 	// build. A lane that reads dependency code reads it only from there; empty, none is read.
 	DependencyCache string `json:"dependency_cache,omitempty"`
+	// Strict asks for strict mode, as on CallGraphRequest: a lane resolves the symbols over no
+	// code it would read only under an assumption it names in an Annotation.
+	Strict bool `json:"strict,omitempty"`
 }
 
 // ResolveVersionsRequest carries the advisory's dependency coordinate whose declared

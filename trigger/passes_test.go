@@ -260,6 +260,7 @@ func TestBaseline_CutShortCountsSiblingRows(t *testing.T) {
 	if notes := cutShortNotes(rep); len(notes) != 1 || notes[0].Detail != want {
 		t.Errorf("scan_cut_short notes = %+v, want one %q", notes, want)
 	}
+	checkCutShortAliases(t, rep, siblingSource{})
 }
 
 // storeState is the stored state a baseline report leaves.
@@ -714,6 +715,7 @@ func TestCVEWatch_SiblingStopsAgainStaysDisclosed(t *testing.T) {
 	if res.Cursor != "held" || !res.Truncated {
 		t.Errorf("cursor = %q, truncated = %v; want the held cursor and a truncated report", res.Cursor, res.Truncated)
 	}
+	checkCutShortAliases(t, res.Report, siblingSource{})
 }
 
 // TestCVEWatch_RetriedCutRowReplacesEveryCutRowUnderItsKey: a key holding two cut rows is cleared by
@@ -949,6 +951,7 @@ func TestCVEWatch_RetryThatStopsReplacesParentRow(t *testing.T) {
 	if len(rows) != 2 || len(cutIDs(res.Report)) != 1 {
 		t.Errorf("rows = %+v, want one cut row and the stored sibling", rows)
 	}
+	checkCutShortAliases(t, res.Report, siblingSource{})
 }
 
 // TestCVEWatch_RetryThatStopsAgainReturnsKeyToCutOnly: a retry that stops again leaves its key
@@ -973,6 +976,7 @@ func TestCVEWatch_RetryThatStopsAgainReturnsKeyToCutOnly(t *testing.T) {
 		if notes := cutShortNotes(res.Report); len(notes) != 1 || !strings.HasPrefix(notes[0].Detail, "2 of 2 advisories") {
 			t.Errorf("scan_cut_short notes = %+v, want one for 2 of 2", notes)
 		}
+		checkCutShortAliases(t, res.Report, siblingSource{})
 	})
 	for _, lane := range []string{"not fetched", "restated"} {
 		for _, siblingFirst := range []bool{false, true} {
@@ -980,7 +984,7 @@ func TestCVEWatch_RetryThatStopsAgainReturnsKeyToCutOnly(t *testing.T) {
 				store := completedSiblingBaseline(t, false, siblingFirst)
 				for i, f := range store.state.Report.Advisories {
 					if f.Package != nil && f.Package.Name == "example.com/lib" {
-						store.state.Report.Advisories[i] = cutShortFinding(assessment.VulnRef{ID: "GO-S-1", Source: "corpus"}, nil)
+						store.state.Report.Advisories[i] = cutShortFinding(assessment.VulnRef{ID: "GO-S-1", Source: "corpus"}, siblingSource{})
 					}
 				}
 				analysis, cancel := context.WithCancelCause(context.Background())
@@ -990,6 +994,7 @@ func TestCVEWatch_RetryThatStopsAgainReturnsKeyToCutOnly(t *testing.T) {
 				if len(rows) != 2 || len(cutIDs(res.Report)) != 2 {
 					t.Errorf("rows = %+v, want two cut rows and no completed one", rows)
 				}
+				checkCutShortAliases(t, res.Report, siblingSource{})
 			})
 		}
 	}

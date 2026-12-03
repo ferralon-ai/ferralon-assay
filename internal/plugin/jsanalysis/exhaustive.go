@@ -77,7 +77,11 @@ func exhaustiveLockSet(root, coordinate string, locks map[string]lockInfo, parse
 // enumerate every copy an install creates. A caller that enumerates the installed copies itself
 // pairs it with installedCopyPresent(root, coord, false).
 func lockSetCovers(root, coordinate string, locks map[string]lockInfo, parseFailed bool) bool {
-	return newLockCoverage(root, locks).covers(coordinate, parseFailed)
+	if parseFailed {
+		return false
+	}
+	coord := normalizeNPMCoordinate(coordinate)
+	return readLockCoverage(root, locks, func(name string) bool { return name == coord }).covers(coordinate, false)
 }
 
 // lockCoverage is what lockSetCovers learns from the build tree before it looks at a coordinate, so
@@ -91,6 +95,12 @@ type lockCoverage struct {
 }
 
 func newLockCoverage(root string, locks map[string]lockInfo) lockCoverage {
+	return readLockCoverage(root, locks, nil)
+}
+
+// readLockCoverage is newLockCoverage that gives up, as not covering, at the first package.json
+// whose normalized name stop reports: covers is false for that name whatever the rest holds.
+func readLockCoverage(root string, locks map[string]lockInfo, stop func(name string) bool) lockCoverage {
 	if len(locks) == 0 {
 		return lockCoverage{}
 	}
@@ -115,7 +125,11 @@ func newLockCoverage(root string, locks map[string]lockInfo) lockCoverage {
 			return lockCoverage{}
 		}
 		if manifest.hasName {
-			names[normalizeNPMCoordinate(manifest.name)] = true
+			name := normalizeNPMCoordinate(manifest.name)
+			if stop != nil && stop(name) {
+				return lockCoverage{}
+			}
+			names[name] = true
 		}
 	}
 	return lockCoverage{ok: true, names: names}
@@ -128,9 +142,16 @@ func (c lockCoverage) covers(coordinate string, parseFailed bool) bool {
 }
 
 // installedCopyPresent reports whether a yarn cache under root, or with nodeModules a node_modules
-// tree, could hold the coordinate. Anything it cannot read counts as holding it.
+// tree, could hold the coordinate. Anything it cannot read counts as holding it. It stops at the
+// first copy that could, and without nodeModules reads no node_modules tree.
 func installedCopyPresent(root, coord string, nodeModules bool) bool {
-	return scanInstalledCopies(root).present(coord, nodeModules)
+	checked := 0
+	s := walkInstalledCopies(root, nodeModules, func(s installedCopyScan) bool {
+		held := s.presentFrom(checked, coord, nodeModules)
+		checked = len(s.archives)
+		return held
+	})
+	return s.present(coord, nodeModules)
 }
 
 // installedCopyScan is what installedCopyPresent learns from the build tree before it looks at a
@@ -143,6 +164,13 @@ type installedCopyScan struct {
 }
 
 func scanInstalledCopies(root string) installedCopyScan {
+	return walkInstalledCopies(root, true, nil)
+}
+
+// walkInstalledCopies scans root, reading node_modules trees only with nodeModules. After each
+// unreadable entry, node_modules tree or yarn cache archive it asks stop, when set, about the scan
+// so far, and ends the walk once stop reports true.
+func walkInstalledCopies(root string, nodeModules bool, stop func(installedCopyScan) bool) installedCopyScan {
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return installedCopyScan{unreadable: true}
@@ -155,11 +183,19 @@ func scanInstalledCopies(root string) installedCopyScan {
 			s.unreadable = true
 			return filepath.SkipAll
 		case e.Skipped:
-			if filepath.Base(e.Path) == "node_modules" && !installedPackages(e.Path, realRoot, s.nmInstalled, visited) {
+			if !nodeModules || filepath.Base(e.Path) != "node_modules" {
+				return nil
+			}
+			if !installedPackages(e.Path, realRoot, s.nmInstalled, visited) {
 				s.nmUnread = true
 			}
 		case !e.Symlink && !e.D.IsDir() && yarnCacheArchive(e.Path):
 			s.archives = append(s.archives, e.Path)
+		default:
+			return nil
+		}
+		if stop != nil && stop(s) {
+			return filepath.SkipAll
 		}
 		return nil
 	})
@@ -167,10 +203,16 @@ func scanInstalledCopies(root string) installedCopyScan {
 }
 
 func (s installedCopyScan) present(coord string, nodeModules bool) bool {
+	return s.presentFrom(0, coord, nodeModules)
+}
+
+// presentFrom is present for a caller that already knows no archive before archives[from] could
+// hold the coordinate.
+func (s installedCopyScan) presentFrom(from int, coord string, nodeModules bool) bool {
 	if s.unreadable || nodeModules && (s.nmUnread || s.nmInstalled[coord]) {
 		return true
 	}
-	for _, a := range s.archives {
+	for _, a := range s.archives[from:] {
 		if yarnCacheHolds(a, coord) {
 			return true
 		}

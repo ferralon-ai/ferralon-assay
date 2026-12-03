@@ -1,6 +1,8 @@
 package jsanalysis
 
 import (
+	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -561,5 +563,68 @@ func TestResolveVersions_LockWalkOrderDeterministic(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The per-name checks stop at the first copy, or the first package.json naming the coordinate,
+// and read no node_modules tree when told not to; the batch reads the whole tree once. Both must
+// give the same answer for every coordinate.
+func TestEarlyExitChecksMatchBatchScan(t *testing.T) {
+	lock := map[string]string{"package.json": batchPackageJSON, "package-lock.json": batchLock}
+	with := func(extra map[string]string) map[string]string {
+		files := maps.Clone(lock)
+		maps.Copy(files, extra)
+		return files
+	}
+	tests := []struct {
+		name  string
+		files map[string]string
+	}{
+		{"hit in node_modules", with(map[string]string{"node_modules/missing/package.json": `{"name":"missing","version":"1.0.0"}`})},
+		{"hit only in a yarn archive", with(map[string]string{".yarn/cache/missing-npm-1.0.0-abc123.zip": "PK"})},
+		{"hit in node_modules and a yarn archive", with(map[string]string{
+			"node_modules/express/package.json":         `{"name":"express","version":"4.18.2"}`,
+			".yarn/cache/express-npm-4.18.2-abc123.zip": "PK",
+		})},
+		{"miss", with(nil)},
+		{"package.json naming a coordinate", map[string]string{
+			"package.json": `{"name":"app","dependencies":{"express":"^4.18.0"}}`, "package-lock.json": batchWorkspaceLock,
+			"tools/package.json": `{"name":"tool","dependencies":{"express":"^4.18.0"}}`,
+		}},
+	}
+	coords := []string{"express", "EXPRESS", "missing", "app", "tool", "@acme/widget", ""}
+	seen := map[string]map[bool]bool{"present": {}, "covers": {}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := writeLockTree(t, tt.files)
+			tree, err := computeVersionTree(context.Background(), dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scan := scanInstalledCopies(dir)
+			coverage := newLockCoverage(dir, tree.parsed)
+			for _, c := range coords {
+				want := normalizeNPMCoordinate(c)
+				for _, nodeModules := range []bool{true, false} {
+					got, batch := installedCopyPresent(dir, want, nodeModules), scan.present(want, nodeModules)
+					if got != batch {
+						t.Errorf("%q nodeModules %v: installedCopyPresent = %v, the batch scan = %v", c, nodeModules, got, batch)
+					}
+					seen["present"][got] = true
+				}
+				for _, parseFailed := range []bool{false, true} {
+					got, batch := lockSetCovers(dir, c, tree.parsed, parseFailed), coverage.covers(c, parseFailed)
+					if got != batch {
+						t.Errorf("%q parseFailed %v: lockSetCovers = %v, the batch coverage = %v", c, parseFailed, got, batch)
+					}
+					seen["covers"][got] = true
+				}
+			}
+		})
+	}
+	for check, answers := range seen {
+		if !answers[true] || !answers[false] {
+			t.Errorf("the table answers %s only %v: it cannot tell the two paths apart", check, answers)
+		}
 	}
 }

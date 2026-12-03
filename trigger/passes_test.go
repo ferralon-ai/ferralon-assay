@@ -404,6 +404,8 @@ func TestBaseline_StopDuringFirstPass(t *testing.T) {
 		"GO-A-1": report.VerdictUndetermined, "GO-D-1": report.VerdictDisqualified,
 		"GO-A-2": report.VerdictUndetermined, "GO-D-2": report.VerdictUndetermined,
 	}, "3 of 4 advisories were not assessed: test stop")
+	// GO-A-* rows carry the fixture aliases; GO-D-* records name none, and their rows carry none.
+	checkCutShortAliases(t, rep, disqualifiableSource{})
 }
 
 // failNthCheckout is fixedCheckout whose nth Fetch fails.
@@ -720,7 +722,7 @@ func TestCVEWatch_RetriedCutRowReplacesEveryCutRowUnderItsKey(t *testing.T) {
 	src := siblingSource{}
 	complete := refutingGoPlugin{inventory: plugin.Complete()}
 	store := cutSiblingBaseline(t, src, "corpus", 1)
-	store.state.Report.Advisories = append(store.state.Report.Advisories, cutShortFinding(assessment.VulnRef{ID: "GO-S-1", Source: "corpus"}))
+	store.state.Report.Advisories = append(store.state.Report.Advisories, cutShortFinding(assessment.VulnRef{ID: "GO-S-1", Source: "corpus"}, nil))
 	res, err := RunCVEWatch(context.Background(), store, &fakeOSV{}, CVEWatchRequest{
 		Subject:       Subject{Repo: "r", ResolvedCommit: "head-sha"},
 		Codebase:      assessment.CodebaseRef{Repo: "r", Revision: "main"},
@@ -978,7 +980,7 @@ func TestCVEWatch_RetryThatStopsAgainReturnsKeyToCutOnly(t *testing.T) {
 				store := completedSiblingBaseline(t, false, siblingFirst)
 				for i, f := range store.state.Report.Advisories {
 					if f.Package != nil && f.Package.Name == "example.com/lib" {
-						store.state.Report.Advisories[i] = cutShortFinding(assessment.VulnRef{ID: "GO-S-1", Source: "corpus"})
+						store.state.Report.Advisories[i] = cutShortFinding(assessment.VulnRef{ID: "GO-S-1", Source: "corpus"}, nil)
 					}
 				}
 				analysis, cancel := context.WithCancelCause(context.Background())
@@ -1062,12 +1064,12 @@ func TestCVEWatch_RetryRowMatrix(t *testing.T) {
 	ref := assessment.VulnRef{ID: "GO-S-1", Source: "corpus"}
 	stored := map[string]report.AdvisoryFinding{
 		"completed": parent,
-		"cut":       cutShortFinding(ref),
+		"cut":       cutShortFinding(ref, nil),
 		"failure":   assessFailureFinding(ref, errors.New("boom")),
 	}
 	siblingRows := map[string]report.AdvisoryFinding{
 		"completed": sibling,
-		"cut":       cutShortFinding(ref),
+		"cut":       cutShortFinding(ref, nil),
 		"failure":   assessFailureFinding(ref, errors.New("boom")),
 	}
 	kinds := func(rows ...report.AdvisoryFinding) []string {

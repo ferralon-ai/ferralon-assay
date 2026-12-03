@@ -285,7 +285,7 @@ func TestCutShortNote_Carried(t *testing.T) {
 		if !isCutShortCount(n) {
 			t.Errorf("carried %d: not read as a cut-short count", tc.carried)
 		}
-		rows := []report.AdvisoryFinding{cutShortFinding(assessment.VulnRef{ID: "A", Source: "s"})}
+		rows := []report.AdvisoryFinding{cutShortFinding(assessment.VulnRef{ID: "A", Source: "s"}, nil)}
 		got, ok := recountCutShort(rows, []report.PartialityNote{n}, "")
 		if !ok || got.Detail != "1 of 1 advisories were not assessed: why" {
 			t.Errorf("carried %d: recount %+v, %v", tc.carried, got, ok)
@@ -380,7 +380,7 @@ func TestCutShortRetry(t *testing.T) {
 // sibling instance of that advisory; cve-watch cannot assess it, so it retries none.
 func TestCutShortRetry_SkipsSiblingInstanceRows(t *testing.T) {
 	prior := storedCorpus(cutShortCorpus[:2], []assessment.VulnRef{cutShortCorpus[2]}).state.Report
-	prior.Advisories = append(prior.Advisories, cutShortFinding(cutShortCorpus[0]))
+	prior.Advisories = append(prior.Advisories, cutShortFinding(cutShortCorpus[0], nil))
 	got := retriedIDs(cutShortRetry(prior, nil, nil))
 	if want := []string{"GO-T-3"}; !slices.Equal(got, want) {
 		t.Errorf("retried %v, want %v", got, want)

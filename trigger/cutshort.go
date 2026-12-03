@@ -75,10 +75,18 @@ func inventoryWithin(analysis context.Context, codebase assessment.CodebaseRef, 
 }
 
 // cutShortFinding is the row for an advisory the scan stopped before assessing. Like
-// assessFailureFinding it carries no Package and no Basis: nothing was resolved for it.
-func cutShortFinding(adv assessment.VulnRef) report.AdvisoryFinding {
+// assessFailureFinding it carries no Package and no Basis: nothing was resolved for it. It does
+// carry the advisory's aliases from src, as an assessed row does, so a consumer joining on a CVE
+// or GHSA identifier finds the row rather than reading the advisory as absent.
+func cutShortFinding(adv assessment.VulnRef, src pipeline.AdvisorySource) report.AdvisoryFinding {
+	var aliases []string
+	if src != nil {
+		if facts, ok := src.Lookup(adv.ID); ok {
+			aliases = facts.Aliases
+		}
+	}
 	return report.AdvisoryFinding{
-		Advisory:           report.Advisory{ID: adv.ID, Source: adv.Source},
+		Advisory:           report.Advisory{ID: adv.ID, Source: adv.Source, Aliases: aliases},
 		Verdict:            report.VerdictUndetermined,
 		UndeterminedReason: report.ReasonScanCutShort,
 		Evidence:           report.EvidenceSummary{Detail: "the scan stopped before this advisory was assessed"},

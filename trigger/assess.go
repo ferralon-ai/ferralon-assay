@@ -67,7 +67,7 @@ func siblingInstanceFindings(analysis context.Context, areq assessment.Request, 
 	for _, module := range pipeline.SiblingInstances(st, assessmentID) {
 		sst, sid, stopped, err := assessWithin(analysis, areq, append(opts[:len(opts):len(opts)], pipeline.WithSelectedModule(module))...)
 		if stopped {
-			findings = append(findings, cutShortFinding(areq.Vulnerability))
+			findings = append(findings, cutShortFinding(areq.Vulnerability, pipeline.AdvisorySourceOf(opts...)))
 			continue
 		}
 		if limit, ok := cappedBy(err); ok {

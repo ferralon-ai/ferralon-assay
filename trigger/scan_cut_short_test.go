@@ -220,6 +220,9 @@ func TestBaseline_CutShort(t *testing.T) {
 			if err := rep.Validate(); err != nil {
 				t.Fatalf("Validate: %v", err)
 			}
+			if tc.cutNote != "" {
+				checkCutShortAliases(t, rep, clonedSource{})
+			}
 			rows := rowsByID(rep)
 			for _, adv := range cutShortCorpus {
 				got := rows[adv.ID]
@@ -291,6 +294,7 @@ func TestPRReanalysis_CutShort(t *testing.T) {
 	if notes := cutShortNotes(res.Report); len(notes) != 1 || notes[0].Detail != "3 of 4 advisories were not assessed: test stop" {
 		t.Errorf("scan_cut_short notes = %+v, want one naming 3 of 4", notes)
 	}
+	checkCutShortAliases(t, res.Report, clonedSource{})
 }
 
 // storedCorpus is a stored baseline on wiringPkg holding a not_exploitable row for each of
@@ -303,7 +307,7 @@ func storedCorpus(assessed, cut []assessment.VulnRef) *memStore {
 		b.NotExploitable(report.Advisory{ID: adv.ID, Source: adv.Source}, &pkg, "vulnerable_symbol_absent", baselineDetail)
 	}
 	for _, adv := range cut {
-		b.AddFinding(cutShortFinding(adv))
+		b.AddFinding(cutShortFinding(adv, clonedSource{}))
 	}
 	if len(cut) > 0 {
 		b.AddPartiality(cutShortNote(len(cut), len(assessed)+len(cut), errTestStop.Error(), 0))
@@ -340,6 +344,27 @@ func fastPathOverCorpus(t *testing.T, store *memStore, advisories []assessment.V
 // checkCutShort fails the test unless rep holds one row per id in verdicts, with that verdict
 // (an undetermined one cut short), and one scan-level scan_cut_short note with detail cutNote,
 // or none when cutNote is "".
+// checkCutShortAliases: every scan_cut_short row in rep carries the aliases src holds for its
+// advisory, as an assessed row does, so a consumer joining on a CVE or GHSA id finds the row.
+// It fails when rep has no cut row or none of them has an alias to carry, so it cannot pass vacuously.
+func checkCutShortAliases(t *testing.T, rep *report.Report, src pipeline.AdvisorySource) {
+	t.Helper()
+	carried := 0
+	for _, f := range rep.Advisories {
+		if f.UndeterminedReason != report.ReasonScanCutShort {
+			continue
+		}
+		facts, _ := src.Lookup(f.Advisory.ID)
+		if !slices.Equal(f.Advisory.Aliases, facts.Aliases) {
+			t.Errorf("%s cut-short aliases = %q, want %q", f.Advisory.ID, f.Advisory.Aliases, facts.Aliases)
+		}
+		carried += len(facts.Aliases)
+	}
+	if carried == 0 {
+		t.Errorf("no scan_cut_short row has an alias to carry: the check is vacuous")
+	}
+}
+
 func checkCutShort(t *testing.T, rep *report.Report, verdicts map[string]report.Verdict, cutNote string) {
 	t.Helper()
 	rows := rowsByID(rep)
@@ -395,6 +420,9 @@ func TestInheritFastPath_CutShort(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := fastPathOverCorpus(t, storedCorpus(cutShortCorpus[:1], nil), cutShortCorpus, tc.stopAt, tc.mode)
 			checkCutShort(t, res.Report, tc.verdicts, tc.cutNote)
+			if tc.cutNote != "" {
+				checkCutShortAliases(t, res.Report, clonedSource{})
+			}
 		})
 	}
 }
@@ -437,6 +465,9 @@ func TestInheritFastPath_RecountsCutShort(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			res := fastPathOverCorpus(t, storedCorpus(cutShortCorpus[:1], cutShortCorpus[1:]), tc.advisories, tc.stopAt, stopAndWait)
 			checkCutShort(t, res.Report, tc.verdicts, tc.cutNote)
+			if tc.cutNote != "" {
+				checkCutShortAliases(t, res.Report, clonedSource{})
+			}
 			if !slices.Equal(res.AssessedAdvisories, tc.assessed) || !slices.Equal(res.CutShortAdvisories, tc.cutShort) {
 				t.Errorf("assessed = %q, cut short = %q; want %q, %q", res.AssessedAdvisories, res.CutShortAdvisories, tc.assessed, tc.cutShort)
 			}

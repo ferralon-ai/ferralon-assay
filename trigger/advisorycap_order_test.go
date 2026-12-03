@@ -17,7 +17,7 @@ import (
 // capped row maps to scan_cut_short in either row order, and a verdict row maps to nothing.
 func TestNoVerdictReasons(t *testing.T) {
 	adv := cutShortCorpus[0]
-	cut, capped := cutShortFinding(adv), cappedFinding(adv, testAdvisoryLimit)
+	cut, capped := cutShortFinding(adv, nil), cappedFinding(adv, testAdvisoryLimit)
 	key := adv.ID + "\x00" + adv.Source
 	for _, rows := range [][]report.AdvisoryFinding{{cut, capped}, {capped, cut}} {
 		if got := noVerdictReasons(rows)[key]; got != report.ReasonScanCutShort {
@@ -42,7 +42,7 @@ func TestCappedLast(t *testing.T) {
 	rows := []report.AdvisoryFinding{
 		cappedFinding(advs[0], testAdvisoryLimit),
 		cappedFinding(advs[2], testAdvisoryLimit),
-		cappedFinding(advs[3], testAdvisoryLimit), cutShortFinding(advs[3]),
+		cappedFinding(advs[3], testAdvisoryLimit), cutShortFinding(advs[3], nil),
 		cappedFinding(assessment.VulnRef{ID: "GO-T-5", Source: "other"}, testAdvisoryLimit),
 	}
 	got := idsOf(cappedLast(advs, rows))
@@ -59,8 +59,8 @@ func TestCappedLast(t *testing.T) {
 func TestWithCarried_CutBeatsCapped(t *testing.T) {
 	adv := cutShortCorpus[0]
 	for _, rows := range [][]report.AdvisoryFinding{
-		{cutShortFinding(adv), cappedFinding(adv, testAdvisoryLimit)},
-		{cappedFinding(adv, testAdvisoryLimit), cutShortFinding(adv)},
+		{cutShortFinding(adv, nil), cappedFinding(adv, testAdvisoryLimit)},
+		{cappedFinding(adv, testAdvisoryLimit), cutShortFinding(adv, nil)},
 	} {
 		got := withCarried(scheduleFor(cutShortCorpus[:1], nil), &report.Report{Advisories: rows})
 		if !got[0].carried || got[0].capped {

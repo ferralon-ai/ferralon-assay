@@ -336,7 +336,7 @@ func assessUnrowed(ctx context.Context, req PRInheritRequest, baseline *report.R
 		areq := assessment.Request{Vulnerability: adv, Codebase: req.Codebase}
 		st, assessmentID, stopped, err := passes.assess(i)
 		if stopped {
-			findings = append(findings, cutShortFinding(adv))
+			findings = append(findings, cutShortFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...)))
 			cut++
 			continue
 		}
@@ -412,7 +412,7 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 		areq := assessment.Request{Vulnerability: adv, Codebase: req.Codebase}
 		st, assessmentID, stopped, err := passes.assess(i)
 		if stopped {
-			reFindings[adv.ID+"\x00"+adv.Source] = cutShortFinding(adv)
+			reFindings[adv.ID+"\x00"+adv.Source] = cutShortFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...))
 			freshIDs[adv.ID] = struct{}{}
 			cut++
 			continue
@@ -858,7 +858,7 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 		}
 		st, assessmentID, stopped, err := passes.assess(i)
 		if stopped {
-			reFindings[key] = cutShortFinding(ref)
+			reFindings[key] = cutShortFinding(ref, pipeline.AdvisorySourceOf(req.AssessOptions...))
 			freshIDs[ref.ID] = struct{}{}
 			undetermined[ref.ID] = true
 			cut++

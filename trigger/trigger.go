@@ -260,7 +260,7 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 		areq := assessment.Request{Vulnerability: adv, Codebase: req.Codebase}
 		st, assessmentID, stopped, err := passes.assess(i)
 		if stopped {
-			b.AddFinding(cutShortFinding(adv))
+			b.AddFinding(cutShortFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...)))
 			cut++
 			continue
 		}

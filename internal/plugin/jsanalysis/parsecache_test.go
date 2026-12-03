@@ -63,6 +63,11 @@ func TestParseProductsRoundTrip(t *testing.T) {
 		if len(index.Symbols) == 0 || len(ingresses.Ingresses) == 0 || len(bp.inTree) == 0 || len(bp.declared) == 0 || len(bp.locked) == 0 {
 			t.Fatalf("partial %v: a product is empty; the fixture no longer exercises its fields: %+v %+v %+v", partial, index, ingresses, bp)
 		}
+		for i, bpv := 0, reflect.ValueOf(bp); i < bpv.NumField(); i++ {
+			if partial && bpv.Field(i).IsZero() {
+				t.Errorf("buildPackages.%s is zero on the partial fixture; extend the fixture and buildPackagesJSON", bpv.Type().Field(i).Name)
+			}
+		}
 		if partial && (index.Partiality.Complete || len(index.Partiality.Reasons) == 0 || ingresses.Partiality.Complete || !bp.unread) {
 			t.Fatalf("the partial fixture's products are complete: %+v %+v unread %v", index.Partiality, ingresses.Partiality, bp.unread)
 		}
@@ -248,7 +253,8 @@ func TestParseProductsFailureStoresNothing(t *testing.T) {
 		if _, err := IndexSymbols(ctx, plugin.IndexSymbolsRequest{BuildDir: dir}); err != nil {
 			t.Fatal(err)
 		}
-		for n := range entriesOf(t, cacheDir, []string{"index"}) {
+		corrupt := entriesOf(t, cacheDir, []string{"index"})
+		for n := range corrupt {
 			if err := os.WriteFile(filepath.Join(cacheDir, n), []byte("{not json"), 0o644); err != nil {
 				t.Fatal(err)
 			}
@@ -259,6 +265,11 @@ func TestParseProductsFailureStoresNothing(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("over an undecodable entry IndexSymbols answers %+v, want %+v", got, want)
+		}
+		for n := range corrupt {
+			if b, err := os.ReadFile(filepath.Join(cacheDir, n)); err != nil || string(b) != "{not json" {
+				t.Errorf("the undecodable entry %s now holds %q (read error %v); want it left unchanged", n, b, err)
+			}
 		}
 	})
 }

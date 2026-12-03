@@ -162,7 +162,7 @@ func TestWarmRunCacheSteps(t *testing.T) {
 		want      []string
 		wantStore int
 	}{
-		{name: "no dependency cache", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, Strict: true, EntryOverride: override}, want: []string{"callgraph=skipped"}},
+		{name: "no dependency cache", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, Strict: true, EntryOverride: override}, want: []string{"callgraph=" + plugin.WarmSkipped}},
 		{name: "plain", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache}, want: []string{graphStored}, wantStore: 1},
 		{name: "strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: true}, want: []string{graphStored, graphStored}, wantStore: 2},
 		{name: "override, strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: true, EntryOverride: override},

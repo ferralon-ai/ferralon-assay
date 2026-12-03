@@ -76,6 +76,10 @@ func roundTrip(t *testing.T, req plugin.Request) plugin.Response {
 // warmedKinds is the run-cache entries the warm stores.
 var warmedKinds = []string{"index", "ingresses", "buildpackages", "callgraph", "installsurfaces"}
 
+// coldRequiredKinds is the warmed kinds the cold advisories must store, so the fixture exercises
+// each; installsurfaces is stored only by a warm.
+var coldRequiredKinds = []string{"index", "ingresses", "buildpackages", "callgraph"}
+
 // runCacheEntries is the warmed kinds' entries in dir, each by name with its file.
 func runCacheEntries(t *testing.T, dir string) map[string]os.FileInfo {
 	t.Helper()
@@ -140,6 +144,8 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 						{Op: plugin.OpCallGraph, CallGraph: &plugin.CallGraphRequest{BuildDir: dir, GoWork: "go.work", Algorithm: "cha", DependencyCache: depCache, Strict: scan.strict}},
 						{Op: plugin.OpReachability, Reachability: &plugin.ReachabilityRequest{BuildDir: dir, VulnID: adv.vulnID, Symbols: []string{adv.symbol}, Package: adv.pkg,
 							TargetEnv: adv.env, DependencyCache: depCache, LibraryEntrypoints: &plugin.LibraryEntrypoints{}, EntryOverride: scan.override, Strict: scan.strict}},
+						{Op: plugin.OpFindIngresses, FindIngresses: &plugin.FindIngressesRequest{BuildDir: dir, GoWork: "go.work"}},
+						{Op: plugin.OpIndexSymbols, IndexSymbols: &plugin.IndexSymbolsRequest{BuildDir: dir, GoWork: "go.work"}},
 						{Op: plugin.OpComputeTaint, ComputeTaint: &plugin.ComputeTaintRequest{BuildDir: dir, Sinks: []string{adv.symbol}, DependencyCache: depCache, Strict: scan.strict}},
 					} {
 						roundTrip(t, req)
@@ -151,7 +157,7 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 			t.Setenv(envRunCacheDir, coldCache)
 			advisories()
 			cold := runCacheEntries(t, coldCache)
-			for _, k := range warmedKinds[:4] {
+			for _, k := range coldRequiredKinds {
 				if !slices.ContainsFunc(slices.Collect(maps.Keys(cold)), func(n string) bool { return strings.HasPrefix(n, k+"-") }) {
 					t.Fatalf("cold advisories store no %s entry; the fixture no longer exercises it", k)
 				}

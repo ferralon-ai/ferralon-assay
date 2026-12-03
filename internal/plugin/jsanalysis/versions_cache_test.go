@@ -444,3 +444,56 @@ func TestVersionsCacheNeedsRunCacheDir(t *testing.T) {
 		})
 	}
 }
+
+// TestVersionsCacheLossyTreeNotStored pins that a version read whose JSON encoding alters it (a
+// lockfile name holding invalid UTF-8, which encoding/json turns into U+FFFD) is never stored: each
+// op answers as from a cold cache, computing the read again, and the run cache holds no entry.
+func TestVersionsCacheLossyTreeNotStored(t *testing.T) {
+	dir := writeProgram(t, map[string]string{
+		"package.json": "{\"name\":\"app\",\"version\":\"1.0.0\",\"dependencies\":{\"foo\xff\":\"^1.0.0\"}}",
+		"yarn.lock":    "# yarn lockfile v1\n\n\nfoo\xff@^1.0.0:\n  version \"1.0.0\"\n  resolved \"https://registry.yarnpkg.com/foo/-/foo-1.0.0.tgz\"\n",
+		"index.js":     "require('foo');\n",
+	})
+	tree, err := computeVersionTree(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back versionTree
+	if err := json.Unmarshal(b, &back); err != nil {
+		t.Fatal(err)
+	}
+	if reflect.DeepEqual(back, tree) {
+		t.Fatal("the fixture's version read round-trips intact; it no longer exercises a lossy encoding")
+	}
+
+	ops := versionOps()
+	for _, strict := range []bool{false, true} {
+		for _, c := range []string{"foo\xff", "foo�"} {
+			ops = append(ops, versionOp{fmt.Sprintf("ResolveDependencyVersions %q strict %v", c, strict), func(ctx context.Context, dir string) (any, error) {
+				return ResolveDependencyVersions(ctx, plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: c, Strict: strict})
+			}})
+		}
+	}
+	cold := answersOf(t, context.Background(), dir, ops)
+	cacheDir := t.TempDir()
+	ctx := WithRunCacheDir(context.Background(), cacheDir)
+	counts := countComputes(t)
+	for i := range 2 {
+		got := answersOf(t, ctx, dir, ops)
+		for _, op := range ops {
+			if !reflect.DeepEqual(got[op.name], cold[op.name]) {
+				t.Errorf("call %d: %s with a run cache:\n%+v\nwant, as with none,\n%+v", i+1, op.name, got[op.name], cold[op.name])
+			}
+		}
+	}
+	if want := 2 * len(ops); counts["versions"] != want {
+		t.Errorf("computed the version read %d times over %d asks; want each to compute", counts["versions"], want)
+	}
+	if n := len(entriesOf(t, cacheDir, []string{"versions"})); n != 0 {
+		t.Errorf("stored %d version reads whose encoding alters them, want none", n)
+	}
+}

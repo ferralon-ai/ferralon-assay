@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 )
 
 type runCacheDirKey struct{}
@@ -63,9 +65,14 @@ func runCached(ctx context.Context, kind string, key []string, compute func() ([
 	return b, nil
 }
 
+// errLossyEncoding stops runCached storing a value its JSON encoding does not reproduce.
+var errLossyEncoding = errors.New("jsanalysis: run-cache encoding does not round-trip")
+
 // runCachedJSON is runCached for a value stored as its JSON encoding. A computed value is returned as
 // computed, never through its encoding, so an encoding that drops a field shows as a replay that
-// differs from a compute. An entry that does not decode is recomputed and not stored.
+// differs from a compute. A value whose encoding does not decode back to it (encoding/json turns
+// invalid UTF-8 into U+FFFD) is returned uncached, so a replay never differs from the compute. An
+// entry that does not decode is recomputed and not stored.
 func runCachedJSON[T any](ctx context.Context, kind string, key []string, compute func() (T, error)) (T, error) {
 	var fresh T
 	computed := false
@@ -75,7 +82,15 @@ func runCachedJSON[T any](ctx context.Context, kind string, key []string, comput
 			return nil, err
 		}
 		fresh, computed = v, true
-		return json.Marshal(v)
+		b, err := json.Marshal(v)
+		if err != nil {
+			return nil, err
+		}
+		var back T
+		if json.Unmarshal(b, &back) != nil || !reflect.DeepEqual(back, v) {
+			return nil, errLossyEncoding
+		}
+		return b, nil
 	})
 	if computed {
 		return fresh, nil

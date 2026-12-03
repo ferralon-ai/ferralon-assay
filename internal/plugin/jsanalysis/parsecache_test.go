@@ -276,3 +276,29 @@ func TestParseProductsFailureStoresNothing(t *testing.T) {
 		}
 	})
 }
+
+// TestParseProductLossyEncodingNotStored pins that a parse product whose JSON encoding alters it is
+// returned as computed and never stored, like the version read. No build on disk reaches it here:
+// ResolveInventory refuses a lockfile name that is not UTF-8, and encoding/json already replaces
+// the bytes in a package.json's names, so the product is built by hand.
+func TestParseProductLossyEncodingNotStored(t *testing.T) {
+	want := buildPackages{inTree: map[string]bool{"app": true}, declared: map[string]bool{"foo\xff": true}, locked: map[string]bool{"pkg:npm/foo\xff": true}}
+	cacheDir := t.TempDir()
+	ctx := WithRunCacheDir(context.Background(), cacheDir)
+	counts := countComputes(t)
+	for i := range 2 {
+		got, err := runCachedJSON(ctx, "buildpackages", []string{"/b"}, func() (buildPackages, error) { return want, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("call %d returned %+v, want %+v as computed", i+1, got, want)
+		}
+	}
+	if counts["buildpackages"] != 2 {
+		t.Errorf("computed the build packages %d times over 2 asks; want each to compute", counts["buildpackages"])
+	}
+	if n := len(entriesOf(t, cacheDir, []string{"buildpackages"})); n != 0 {
+		t.Errorf("stored %d build packages whose encoding alters them, want none", n)
+	}
+}

@@ -3,6 +3,7 @@ package trigger
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -113,6 +114,10 @@ func TestAssessFailure_EveryRunMode(t *testing.T) {
 		}},
 		{"PR re-analysis, no baseline row", func(t *testing.T) *report.Report {
 			return runFailingPR(t, emptyBaseline(), changedHead)
+		}},
+		{"PR fast path, no baseline row", func(t *testing.T) *report.Report {
+			store := emptyBaseline()
+			return runFailingPR(t, store, slices.Clone(store.state.Report.SBOM.Packages))
 		}},
 		{"PR re-analysis, replaces a migrated v1 row", func(t *testing.T) *report.Report {
 			return runFailingPR(t, migratedBaseline(), changedHead)

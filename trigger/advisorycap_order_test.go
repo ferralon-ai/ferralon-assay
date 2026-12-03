@@ -128,6 +128,9 @@ func TestInheritFastPath_CappedLast(t *testing.T) {
 					res.AssessedAdvisories, res.CappedAdvisories, res.CutShortAdvisories, tc.assessed, tc.capped)
 			}
 			checkCappedNote(t, res.Report, len(tc.capped) > 0)
+			if len(tc.capped) > 0 {
+				checkReasonAliases(t, res.Report, clonedSource{}, report.ReasonAdvisoryTimeLimit)
+			}
 		})
 	}
 }
@@ -174,6 +177,9 @@ func TestPRReanalysis_CappedLast(t *testing.T) {
 				t.Errorf("GO-T-1 rows = %+v, want one, capped %v", rows, tc.capped)
 			}
 			checkCappedNote(t, res.Report, tc.capped)
+			if tc.capped {
+				checkReasonAliases(t, res.Report, clonedSource{}, report.ReasonAdvisoryTimeLimit)
+			}
 		})
 	}
 }

@@ -17,12 +17,15 @@ import (
 
 // analysisOr is the context a run's analysis half runs under: the request's Analysis context, or
 // ctx when the caller set none. Every advisory of the run assesses one checked-out tree, so it
-// carries one nested-module walk for them all (pipeline.WithNestedModuleMemo).
-func analysisOr(analysis, ctx context.Context) context.Context {
+// carries one nested-module walk for them all (pipeline.WithNestedModuleMemo), and marks itself as the
+// scan's context (plugin.WithScanContext), so work the advisories share outlives one advisory's time
+// limit. The caller must call cancel when the run returns, which ends that work.
+func analysisOr(analysis, ctx context.Context) (context.Context, context.CancelFunc) {
 	if analysis == nil {
 		analysis = ctx
 	}
-	return pipeline.WithNestedModuleMemo(analysis)
+	scan, cancel := context.WithCancel(analysis)
+	return plugin.WithScanContext(pipeline.WithNestedModuleMemo(scan)), cancel
 }
 
 // scanOptions is opts with one inventory memo for the scan that calls it, so the advisories of a
@@ -35,16 +38,25 @@ func scanOptions(opts []pipeline.AssessOption) []pipeline.AssessOption {
 // stopped before the assessment returned. A stopped assessment's result is discarded whether it
 // succeeded or failed: a stage may swallow the cancellation and return a result built on work it
 // never finished, and a refutation resting on that would be a false negative.
+//
+// The assessment runs under the per-advisory time limit analysis carries; one that runs past it is
+// discarded the same way and returns a cappedError.
 func assessWithin(analysis context.Context, areq assessment.Request, opts ...pipeline.AssessOption) (artifact.Store, string, bool, error) {
 	if analysis.Err() != nil {
 		return nil, "", true, nil
 	}
 	start := time.Now()
-	st, assessmentID, err := assess(analysis, areq, opts...)
+	capped, release := withAdvisoryTimeLimit(analysis)
+	st, assessmentID, err := assess(capped, areq, opts...)
+	hit := hitLimit(capped)
+	release()
 	if analysis.Err() != nil {
 		return nil, "", true, nil
 	}
 	observeAssessed(analysis, areq.Vulnerability, start)
+	if hit {
+		return nil, "", false, &cappedError{limit: advisoryTimeLimit(analysis)}
+	}
 	return st, assessmentID, false, err
 }
 
@@ -63,14 +75,29 @@ func inventoryWithin(analysis context.Context, codebase assessment.CodebaseRef, 
 }
 
 // cutShortFinding is the row for an advisory the scan stopped before assessing. Like
-// assessFailureFinding it carries no Package and no Basis: nothing was resolved for it.
-func cutShortFinding(adv assessment.VulnRef) report.AdvisoryFinding {
+// assessFailureFinding it carries no Package and no Basis: nothing was resolved for it. It does
+// carry the advisory's aliases from src, as an assessed row does, so a consumer joining on a CVE
+// or GHSA identifier finds the row rather than reading the advisory as absent.
+func cutShortFinding(adv assessment.VulnRef, src pipeline.AdvisorySource) report.AdvisoryFinding {
 	return report.AdvisoryFinding{
-		Advisory:           report.Advisory{ID: adv.ID, Source: adv.Source},
+		Advisory:           unassessedAdvisory(adv, src),
 		Verdict:            report.VerdictUndetermined,
 		UndeterminedReason: report.ReasonScanCutShort,
 		Evidence:           report.EvidenceSummary{Detail: "the scan stopped before this advisory was assessed"},
 	}
+}
+
+// unassessedAdvisory is the Advisory of a row built without an assessment: the advisory's ID and
+// source, and its aliases from src, so a consumer joining on a CVE or GHSA identifier finds the row.
+// The aliases are copied, so the row never shares a slice with src.
+func unassessedAdvisory(adv assessment.VulnRef, src pipeline.AdvisorySource) report.Advisory {
+	var aliases []string
+	if src != nil {
+		if facts, ok := src.Lookup(adv.ID); ok {
+			aliases = slices.Clone(facts.Aliases)
+		}
+	}
+	return report.Advisory{ID: adv.ID, Source: adv.Source, Aliases: aliases}
 }
 
 // cutShortCountSep separates a cut-short note's count from the stop's cause.

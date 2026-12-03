@@ -3,6 +3,7 @@ package trigger
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,6 +28,7 @@ func failingOptions(t *testing.T) []pipeline.AssessOption {
 	return []pipeline.AssessOption{
 		pipeline.WithCheckout(fixedCheckout{dir: writeGoMod(t, wiringGoMod), lang: "go"}),
 		pipeline.WithPlugin(failingReachabilityPlugin{refutingGoPlugin{inventory: plugin.Complete()}}),
+		pipeline.WithAdvisorySource(clonedSource{}),
 	}
 }
 
@@ -113,6 +115,10 @@ func TestAssessFailure_EveryRunMode(t *testing.T) {
 		{"PR re-analysis, no baseline row", func(t *testing.T) *report.Report {
 			return runFailingPR(t, emptyBaseline(), changedHead)
 		}},
+		{"PR fast path, no baseline row", func(t *testing.T) *report.Report {
+			store := emptyBaseline()
+			return runFailingPR(t, store, slices.Clone(store.state.Report.SBOM.Packages))
+		}},
 		{"PR re-analysis, replaces a migrated v1 row", func(t *testing.T) *report.Report {
 			return runFailingPR(t, migratedBaseline(), changedHead)
 		}},
@@ -164,6 +170,7 @@ func TestAssessFailure_EveryRunMode(t *testing.T) {
 			if f.Evidence.Detail != "the reachability_ingress step failed (fetch https://REDACTED@proxy.example/x failed exit status 1), so no verdict was established" {
 				t.Errorf("Evidence.Detail = %q, want the failed step and the sanitized error", f.Evidence.Detail)
 			}
+			checkReasonAliases(t, rep, clonedSource{}, report.ReasonAnalysisDidNotRun)
 			var noted bool
 			for _, n := range rep.Partiality {
 				noted = noted || (n.Reason == plugin.PartialReasonToolFailure && strings.Contains(n.Detail, wiringAdvisory.ID))

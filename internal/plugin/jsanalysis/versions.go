@@ -69,56 +69,216 @@ import (
 // ordering) is applied by the pipeline disqualification predicate (pipeline/npm_version.go),
 // never here.
 func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRequest) (plugin.DependencyVersionResult, error) {
-	info, err := os.Stat(req.BuildDir)
+	r, err := readVersions(ctx, req.BuildDir, req.Strict)
 	if err != nil {
-		return plugin.DependencyVersionResult{}, fmt.Errorf("jsanalysis: stat build dir %q: %w", req.BuildDir, err)
+		return plugin.DependencyVersionResult{}, err
+	}
+	res := plugin.DependencyVersionResult{
+		Partiality:  r.part,
+		All:         r.all,
+		Exhaustive:  exhaustiveLockSet(req.BuildDir, req.Coordinate, r.parsed, r.lockFailed) && !r.scriptWithheld,
+		Annotations: r.annotations,
+	}
+	want := normalizeNPMCoordinate(req.Coordinate)
+	res.Match, res.Found = r.match(r.installs, want)
+	for _, d := range r.installs {
+		if want != "" && normalizeNPMCoordinate(d.Coordinate) == want {
+			res.Matches = append(res.Matches, d)
+		}
+	}
+	res.MatchesComplete = len(res.Matches) > 0 && lockSetCovers(req.BuildDir, req.Coordinate, r.parsed, r.parseFailed) &&
+		!installedCopyPresent(req.BuildDir, want, false)
+	return res, nil
+}
+
+// ResolveDependencyVersionsBatch answers ResolveDependencyVersions for every coordinate in req from
+// one read of the build tree: ResolveVersionsBatchResult.Result rebuilds, for each requested
+// coordinate, the result the per-coordinate op returns. Every requested coordinate has an entry, a
+// coordinate nothing declares or installs as Found=false.
+func ResolveDependencyVersionsBatch(ctx context.Context, req plugin.ResolveVersionsBatchRequest) (plugin.ResolveVersionsBatchResult, error) {
+	r, err := readVersions(ctx, req.BuildDir, req.Strict)
+	if err != nil {
+		return plugin.ResolveVersionsBatchResult{}, err
+	}
+	byName := make(map[string][]plugin.ResolvedDependency)
+	for _, d := range r.installs {
+		n := normalizeNPMCoordinate(d.Coordinate)
+		byName[n] = append(byName[n], d)
+	}
+	coverage := newLockCoverage(req.BuildDir, r.parsed)
+	copies := scanInstalledCopies(req.BuildDir)
+	out := make(map[string]plugin.DependencyVersionMatch, len(req.Coordinates))
+	for _, c := range req.Coordinates {
+		want := normalizeNPMCoordinate(c)
+		group := byName[want]
+		m := plugin.DependencyVersionMatch{
+			Exhaustive: coverage.covers(c, r.lockFailed) && !copies.present(want, true) && !r.scriptWithheld,
+		}
+		m.Match, m.Found = r.match(group, want)
+		if want != "" {
+			m.Matches = slices.Clone(group)
+		}
+		m.MatchesComplete = len(m.Matches) > 0 && coverage.covers(c, r.parseFailed) && !copies.present(want, false)
+		out[c] = m
+	}
+	return plugin.ResolveVersionsBatchResult{Partiality: r.part, All: r.all, Annotations: r.annotations, Matches: out}, nil
+}
+
+// versionRead is what the version ops learn from the build tree before they look at a coordinate.
+type versionRead struct {
+	all         []plugin.ResolvedDependency // every parsed declaration, or the declared seeds with no lockfile
+	installs    []plugin.ResolvedDependency // all, then the installed copies
+	parsed      map[string]lockInfo
+	part        plugin.Partiality
+	annotations []plugin.Annotation
+
+	parseFailed    bool
+	lockFailed     bool // a lock that does not parse; exhaustiveLockSet judges every other surface itself
+	scriptWithheld bool
+}
+
+// match is the Match and Found for want among group, the entries of installs that carry it. An
+// answer from a tree that did not read cleanly is UNRESOLVED, never one copy's version.
+func (r versionRead) match(group []plugin.ResolvedDependency, want string) (plugin.ResolvedDependency, bool) {
+	m, found := matchCoordinate(group, want)
+	if r.parseFailed && found {
+		m.Version = ""
+		m.Resolved = false
+	}
+	return m, found
+}
+
+// readVersions reads the lockfiles, installed copies and install surfaces under buildDir, which
+// do not depend on the coordinate asked about.
+func readVersions(ctx context.Context, buildDir string, strict bool) (versionRead, error) {
+	t, err := versionTreeFor(ctx, buildDir)
+	if err != nil {
+		return versionRead{}, err
+	}
+	return t.read(strict), nil
+}
+
+// versionTree is what the build tree under a build dir says about installed versions before
+// strict mode applies: computed once per scan through the run cache, and shared by every version
+// op whatever its coordinate or strict setting.
+type versionTree struct {
+	noLock bool
+	// all is every parsed declaration, or the declared seeds when noLock.
+	all    []plugin.ResolvedDependency
+	copies []plugin.ResolvedDependency
+	parsed map[string]lockInfo
+	// parseFailed is set when an installed copy or a lockfile could not be read, or a lock holds an
+	// opaque entry. The install surfaces' Unread joins it in read.
+	parseFailed bool
+	lockFailed  bool
+
+	unread, scriptWithheld    bool
+	unrecognised              string
+	inactive                  []scriptsurface.Site
+	lockAssumed, buildAssumed bool
+	cause                     string
+}
+
+// versionTreeJSON is versionTree's run-cache encoding.
+type versionTreeJSON struct {
+	NoLock         bool                        `json:"no_lock"`
+	All            []plugin.ResolvedDependency `json:"all"`
+	Copies         []plugin.ResolvedDependency `json:"copies"`
+	Parsed         map[string]lockInfo         `json:"parsed"`
+	ParseFailed    bool                        `json:"parse_failed"`
+	LockFailed     bool                        `json:"lock_failed"`
+	Unread         bool                        `json:"unread"`
+	ScriptWithheld bool                        `json:"script_withheld"`
+	Unrecognised   string                      `json:"unrecognised"`
+	Inactive       []scriptsurface.Site        `json:"inactive"`
+	LockAssumed    bool                        `json:"lock_assumed"`
+	BuildAssumed   bool                        `json:"build_assumed"`
+	Cause          string                      `json:"cause"`
+}
+
+func (t versionTree) MarshalJSON() ([]byte, error) {
+	return json.Marshal(versionTreeJSON{
+		NoLock: t.noLock, All: t.all, Copies: t.copies, Parsed: t.parsed, ParseFailed: t.parseFailed, LockFailed: t.lockFailed,
+		Unread: t.unread, ScriptWithheld: t.scriptWithheld, Unrecognised: t.unrecognised, Inactive: t.inactive,
+		LockAssumed: t.lockAssumed, BuildAssumed: t.buildAssumed, Cause: t.cause,
+	})
+}
+
+func (t *versionTree) UnmarshalJSON(b []byte) error {
+	var w versionTreeJSON
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	*t = versionTree{
+		noLock: w.NoLock, all: w.All, copies: w.Copies, parsed: w.Parsed, parseFailed: w.ParseFailed, lockFailed: w.LockFailed,
+		unread: w.Unread, scriptWithheld: w.ScriptWithheld, unrecognised: w.Unrecognised, inactive: w.Inactive,
+		lockAssumed: w.LockAssumed, buildAssumed: w.BuildAssumed, cause: w.Cause,
+	}
+	return nil
+}
+
+// versionTreeFor is the build's versionTree, computed once per scan through the run cache. A build
+// dir that cannot be read is an error, and nothing is stored.
+func versionTreeFor(ctx context.Context, buildDir string) (versionTree, error) {
+	return runCachedJSON(ctx, "versions", []string{buildDir}, func() (versionTree, error) {
+		return computeVersionTree(ctx, buildDir)
+	})
+}
+
+func computeVersionTree(ctx context.Context, buildDir string) (versionTree, error) {
+	info, err := os.Stat(buildDir)
+	if err != nil {
+		return versionTree{}, fmt.Errorf("jsanalysis: stat build dir %q: %w", buildDir, err)
 	}
 	if !info.IsDir() {
-		return plugin.DependencyVersionResult{}, fmt.Errorf("jsanalysis: build dir %q is not a directory", req.BuildDir)
+		return versionTree{}, fmt.Errorf("jsanalysis: build dir %q is not a directory", buildDir)
 	}
 
-	locks := lockFiles(req.BuildDir)
-	copies, copiesRead := installedCopies(req.BuildDir)
-
-	var (
-		all    []plugin.ResolvedDependency
-		parsed = make(map[string]lockInfo, len(locks))
-	)
-	parseFailed := !copiesRead
-	lockFailed := false // a lock that does not parse; exhaustiveLockSet judges every other surface itself
+	locks := lockFiles(buildDir)
+	copies, copiesRead := installedCopies(buildDir)
+	t := versionTree{noLock: len(locks) == 0, copies: copies, parsed: make(map[string]lockInfo, len(locks)), parseFailed: !copiesRead}
 	for _, l := range locks {
 		info, ok := parseLockfile(l)
 		if !ok {
-			lockFailed = true
+			t.lockFailed = true
 		}
 		if !ok || info.opaque {
-			parseFailed = true
+			t.parseFailed = true
 		}
-		parsed[l] = info
-		all = append(all, info.deps...)
+		t.parsed[l] = info
+		t.all = append(t.all, info.deps...)
 	}
-	f := installSurfaces(ctx, req.BuildDir, func() map[string]lockInfo { return parsed })
-	unread, scriptWithheld, unrecognised, inactive, lockAssumed, buildAssumed := f.Unread, f.ScriptWithheld, f.Unrecognised, f.Inactive, f.LockAssumed, f.BuildAssumed
-	cause := surfaceCause(f.UnreadAt, f.WithheldOn, scriptWithheld)
-	if req.Strict && (lockAssumed || buildAssumed || len(inactive) > 0) {
+	f := installSurfaces(ctx, buildDir, func() map[string]lockInfo { return t.parsed })
+	t.unread, t.scriptWithheld, t.unrecognised, t.inactive, t.lockAssumed, t.buildAssumed = f.Unread, f.ScriptWithheld, f.Unrecognised, f.Inactive, f.LockAssumed, f.BuildAssumed
+	t.cause = surfaceCause(f.UnreadAt, f.WithheldOn, f.ScriptWithheld)
+	if t.noLock {
+		// No installed-version source. Seed every DECLARED dependency as UNRESOLVED so the
+		// predicate still evaluates it (fail-open) instead of reading its absence from All
+		// as "not a dependency".
+		t.all = declaredDependencies(buildDir)
+	}
+	return t, nil
+}
+
+// read is what the version ops learn from t under strict.
+func (t versionTree) read(strict bool) versionRead {
+	unread, scriptWithheld, inactive, lockAssumed, buildAssumed := t.unread, t.scriptWithheld, t.inactive, t.lockAssumed, t.buildAssumed
+	cause := t.cause
+	if strict && (lockAssumed || buildAssumed || len(inactive) > 0) {
 		// An install the answer takes to honour the lockfile, or to be inactive, withholds in strict
 		// mode as an install the lane cannot read does.
 		cause = joinCause(cause, strictCause(lockAssumed || buildAssumed, inactive))
 		unread, scriptWithheld = true, true
 		inactive, lockAssumed, buildAssumed = nil, false, false
 	}
-	parseFailed = parseFailed || unread
+	parseFailed := t.parseFailed || unread
 
 	part := plugin.Complete()
 	switch {
-	case len(locks) == 0:
-		// No installed-version source. Seed every DECLARED dependency as UNRESOLVED so the
-		// predicate still evaluates it (fail-open) instead of reading its absence from All
-		// as "not a dependency".
-		all = declaredDependencies(req.BuildDir)
+	case t.noLock:
 		part = plugin.Partial(plugin.PartialReasonNoManifest)
-	case parseFailed && unrecognised != "":
-		part = plugin.Partial(plugin.PartialReasonToolFailure, plugin.PartialReasonUnrecognisedInstallSurface+":"+unrecognised)
+	case parseFailed && t.unrecognised != "":
+		part = plugin.Partial(plugin.PartialReasonToolFailure, plugin.PartialReasonUnrecognisedInstallSurface+":"+t.unrecognised)
 	case parseFailed:
 		part = plugin.Partial(plugin.PartialReasonToolFailure)
 	}
@@ -126,33 +286,23 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 		part.Cause = cause
 	}
 
-	res := plugin.DependencyVersionResult{
-		Partiality:  part,
-		All:         all,
-		Exhaustive:  exhaustiveLockSet(req.BuildDir, req.Coordinate, parsed, lockFailed) && !scriptWithheld,
-		Annotations: scriptsurface.Annotations(inactive),
-	}
+	annotations := scriptsurface.Annotations(inactive)
 	if lockAssumed {
-		res.Annotations = append(res.Annotations, plugin.Annotation{Reason: AnnotationInstallHonoursLock, Detail: lockAssumption})
+		annotations = append(annotations, plugin.Annotation{Reason: AnnotationInstallHonoursLock, Detail: lockAssumption})
 	}
 	if buildAssumed {
-		res.Annotations = append(res.Annotations, plugin.Annotation{Reason: AnnotationBuildOutputInstall, Detail: buildOutputAssumption})
+		annotations = append(annotations, plugin.Annotation{Reason: AnnotationBuildOutputInstall, Detail: buildOutputAssumption})
 	}
-	want := normalizeNPMCoordinate(req.Coordinate)
-	installs := append(all[:len(all):len(all)], copies...)
-	res.Match, res.Found = matchCoordinate(installs, want)
-	if parseFailed && res.Found {
-		res.Match.Version = ""
-		res.Match.Resolved = false
+	return versionRead{
+		all:            t.all,
+		installs:       append(t.all[:len(t.all):len(t.all)], t.copies...),
+		parsed:         t.parsed,
+		part:           part,
+		annotations:    annotations,
+		parseFailed:    parseFailed,
+		lockFailed:     t.lockFailed,
+		scriptWithheld: scriptWithheld,
 	}
-	for _, d := range installs {
-		if want != "" && normalizeNPMCoordinate(d.Coordinate) == want {
-			res.Matches = append(res.Matches, d)
-		}
-	}
-	res.MatchesComplete = len(res.Matches) > 0 && lockSetCovers(req.BuildDir, req.Coordinate, parsed, parseFailed) &&
-		!installedCopyPresent(req.BuildDir, want, false)
-	return res, nil
 }
 
 // matchCoordinate selects the Match for the normalized coordinate want across every entry in
@@ -348,6 +498,40 @@ type lockInfo struct {
 	// refSpecs holds each name, normalized, that some package in an npm v2/v3 lock (the root
 	// among them) is recorded as depending on by a spec with a "#" part: a git ref or commit.
 	refSpecs map[string]bool
+}
+
+// lockInfoJSON is lockInfo's run-cache encoding.
+type lockInfoJSON struct {
+	Kind         string                                  `json:"kind"`
+	Deps         []plugin.ResolvedDependency             `json:"deps"`
+	Names        map[string]bool                         `json:"names"`
+	Opaque       bool                                    `json:"opaque"`
+	Importers    map[string]map[string]map[string]string `json:"importers"`
+	Peers        map[string]map[string]string            `json:"peers"`
+	Installed    map[string]string                       `json:"installed"`
+	Descriptors  map[string]bool                         `json:"descriptors"`
+	RootVersions map[string]string                       `json:"root_versions"`
+	Sources      map[string][]string                     `json:"sources"`
+	RefSpecs     map[string]bool                         `json:"ref_specs"`
+}
+
+func (l lockInfo) MarshalJSON() ([]byte, error) {
+	return json.Marshal(lockInfoJSON{
+		Kind: l.kind, Deps: l.deps, Names: l.names, Opaque: l.opaque, Importers: l.importers, Peers: l.peers,
+		Installed: l.installed, Descriptors: l.descriptors, RootVersions: l.rootVersions, Sources: l.sources, RefSpecs: l.refSpecs,
+	})
+}
+
+func (l *lockInfo) UnmarshalJSON(b []byte) error {
+	var w lockInfoJSON
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	*l = lockInfo{
+		kind: w.Kind, deps: w.Deps, names: w.Names, opaque: w.Opaque, importers: w.Importers, peers: w.Peers,
+		installed: w.Installed, descriptors: w.Descriptors, rootVersions: w.RootVersions, sources: w.Sources, refSpecs: w.RefSpecs,
+	}
+	return nil
 }
 
 const (

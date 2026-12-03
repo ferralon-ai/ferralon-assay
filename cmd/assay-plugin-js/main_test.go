@@ -70,3 +70,36 @@ func TestDispatch_ResolveInventoryMissingPayloadIsHardError(t *testing.T) {
 		t.Fatal("resolve_inventory with no payload must be a hard error")
 	}
 }
+
+// TestDispatch_ResolveVersionsBatchAnswersEveryCoordinate pins that the resolve_versions_batch op
+// returns one entry per requested coordinate over the dispatch seam, a coordinate the build does not
+// hold included.
+func TestDispatch_ResolveVersionsBatchAnswersEveryCoordinate(t *testing.T) {
+	const fixture = "../../internal/plugin/jsanalysis/testdata/inventory/npm-transitive"
+	resp, err := dispatch(context.Background(), plugin.Request{
+		Op:                   plugin.OpResolveVersionsBatch,
+		ResolveVersionsBatch: &plugin.ResolveVersionsBatchRequest{BuildDir: fixture, Coordinates: []string{"ms", "not-a-dependency"}},
+	})
+	if err != nil {
+		t.Fatalf("dispatch(resolve_versions_batch): unexpected hard error: %v", err)
+	}
+	if resp.VersionBatch == nil {
+		t.Fatal("resolve_versions_batch must populate the VersionBatch payload")
+	}
+	ms, ok := resp.VersionBatch.Matches["ms"]
+	if !ok || !ms.Found || !ms.Match.Resolved || ms.Match.Version != "2.0.0" {
+		t.Errorf("ms = %+v, want found and resolved at 2.0.0", ms)
+	}
+	missing, ok := resp.VersionBatch.Matches["not-a-dependency"]
+	if !ok || missing.Found {
+		t.Errorf("not-a-dependency = %+v (present=%v), want an entry that is not found", missing, ok)
+	}
+}
+
+// TestDispatch_ResolveVersionsBatchMissingPayloadIsHardError pins that the batch op with no
+// per-op payload is a hard failure (inv.4), as for every other op.
+func TestDispatch_ResolveVersionsBatchMissingPayloadIsHardError(t *testing.T) {
+	if _, err := dispatch(context.Background(), plugin.Request{Op: plugin.OpResolveVersionsBatch}); err == nil {
+		t.Fatal("resolve_versions_batch with no payload must be a hard error")
+	}
+}

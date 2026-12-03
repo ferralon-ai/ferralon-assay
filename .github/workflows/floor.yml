@@ -260,6 +260,14 @@ jobs:
                  | .outcome as $o
                  | "| <sub>&nbsp;&nbsp;↳ \(.advisory | cell)</sub>\(if (.package // "") | IN("", "-") then "" else "<br><sup>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;`\(.package | cell)`</sup>" end) | \(if $o == "met" then "" else "\($o | .[:1] | ascii_upcase)\($o[1:])<br><sub>Expected:</sub><br><sup>\(.floor | cell)</sup>\(if .observed then "<br><sub>Finding:</sub><br><sup>\(.observed | cell)</sup>" else "" end)" end) | \(mark($o; "regressed")) | \(mark($o; "met")) | \(mark($o; "improved")) | \(mark($o; "incomplete")) | | |")' all.json
             for m in $missing; do echo "| $m | no observation | | | | | | |"; done
+            # Reachable rows by grade, per fixture: a count only, never part of the verdict.
+            jq -r '
+              def g: if . == null then "—" else tostring end;
+              if any(.[]; .reachable_grades != null) then
+                "\n### Reachable rows by grade\n\n| Fixture | Reachable | attacker_tainted | control_flow_only | Other |\n|---|---|---|---|---|",
+                (sort_by(.fixture)[] | .reachable_grades as $r
+                 | "| \(.fixture) | \($r.reachable | g) | \($r.attacker_tainted | g) | \($r.control_flow_only | g) | \($r.other | g) |")
+              else empty end' all.json
             jq -r '
               def section(t; k): [sort_by(.fixture)[] | .fixture as $f | (.[k] // [])[] | "- \($f): \(.)"]
                 | if length > 0 then "\n### \(t)\n\n" + join("\n") else empty end;

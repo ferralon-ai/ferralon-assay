@@ -174,7 +174,7 @@ func runBaseline(args []string) error {
 		return err
 	}
 
-	timeout, err := f.scanTimeout()
+	timeout, perAdvisory, err := f.scanLimits()
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func runBaseline(args []string) error {
 	defer budget.release()
 	timer := &phaseTimer{w: os.Stderr}
 	stages, clock := startRunClock(budget.analysis)
-	ctx, analysis := budget.flush, trigger.WithAdvisoryTiming(trigger.WithTiming(stages, timer.observe), timer.observeAdvisory)
+	ctx, analysis := budget.flush, trigger.WithAdvisoryTimeLimit(trigger.WithAdvisoryTiming(trigger.WithTiming(stages, timer.observe), timer.observeAdvisory), perAdvisory)
 
 	if err := f.checkEntrypoints(); err != nil {
 		return err

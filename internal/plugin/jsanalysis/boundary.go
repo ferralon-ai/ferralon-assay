@@ -2,6 +2,7 @@ package jsanalysis
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -269,7 +270,49 @@ type buildPackages struct {
 	unread bool
 }
 
+// buildPackagesJSON is buildPackages' run-cache encoding.
+type buildPackagesJSON struct {
+	InTree   map[string]bool `json:"in_tree"`
+	Declared map[string]bool `json:"declared"`
+	Locked   map[string]bool `json:"locked"`
+	Unread   bool            `json:"unread"`
+}
+
+func (bp buildPackages) MarshalJSON() ([]byte, error) {
+	return json.Marshal(buildPackagesJSON{InTree: bp.inTree, Declared: bp.declared, Locked: bp.locked, Unread: bp.unread})
+}
+
+func (bp *buildPackages) UnmarshalJSON(b []byte) error {
+	var w buildPackagesJSON
+	if err := json.Unmarshal(b, &w); err != nil {
+		return err
+	}
+	*bp = buildPackages{inTree: w.InTree, declared: w.Declared, locked: w.Locked, unread: w.Unread}
+	return nil
+}
+
+// readBuildPackages is the build's buildPackages, computed once per scan through the run cache.
 func readBuildPackages(ctx context.Context, buildDir string) buildPackages {
+	bp, _ := buildPackagesFor(ctx, buildDir)
+	return bp
+}
+
+// buildPackagesFor is readBuildPackages with the error of an inventory that could not be resolved.
+// The packages are then what the manifests alone say, and are not stored.
+func buildPackagesFor(ctx context.Context, buildDir string) (buildPackages, error) {
+	var partial buildPackages
+	bp, err := runCachedJSON(ctx, "buildpackages", []string{buildDir}, func() (buildPackages, error) {
+		var err error
+		partial, err = computeBuildPackages(ctx, buildDir)
+		return partial, err
+	})
+	if err != nil {
+		return partial, err
+	}
+	return bp, nil
+}
+
+func computeBuildPackages(ctx context.Context, buildDir string) (buildPackages, error) {
 	bp := buildPackages{inTree: map[string]bool{}, declared: map[string]bool{}, locked: map[string]bool{}}
 	manifests, read := manifestsUnder(buildDir)
 	bp.unread = !read
@@ -283,14 +326,16 @@ func readBuildPackages(ctx context.Context, buildDir string) buildPackages {
 			}
 		}
 	}
-	if inv, err := ResolveInventory(ctx, plugin.ResolveInventoryRequest{BuildDir: buildDir}); err == nil {
-		for _, n := range inv.Nodes {
-			if i := strings.LastIndexByte(n.PURL, '@'); i > len("pkg:npm/") {
-				bp.locked[n.PURL[:i]] = true
-			}
+	inv, err := ResolveInventory(ctx, plugin.ResolveInventoryRequest{BuildDir: buildDir})
+	if err != nil {
+		return bp, err
+	}
+	for _, n := range inv.Nodes {
+		if i := strings.LastIndexByte(n.PURL, '@'); i > len("pkg:npm/") {
+			bp.locked[n.PURL[:i]] = true
 		}
 	}
-	return bp
+	return bp, nil
 }
 
 // isDependency reports whether name is a package this build depends on rather than one of

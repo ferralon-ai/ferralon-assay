@@ -18,7 +18,10 @@ import (
 
 const (
 	envScanTimeout = brand.EnvPrefix + "_SCAN_TIMEOUT"
-	envGitHubOut   = "GITHUB_OUTPUT"
+	// envAdvisoryTimeout is trigger.EnvAdvisoryTimeout, which the report's note cites; it is spelled
+	// here so the env-read gate can resolve it, and a test holds the two equal.
+	envAdvisoryTimeout = brand.EnvPrefix + "_ADVISORY_TIMEOUT"
+	envGitHubOut       = "GITHUB_OUTPUT"
 )
 
 // scanStarted is when the scan's time limit starts counting: process start, so the limit covers
@@ -48,6 +51,29 @@ func (f *runFlags) scanTimeout() (time.Duration, error) {
 		return 0, fmt.Errorf("-scan-timeout=%q: want a positive duration such as 30m, or 0 for no limit", v)
 	}
 	return d, nil
+}
+
+// advisoryShare is the default per-advisory time limit as a fraction of the scan's: one advisory may
+// use a third of the scan, so a single slow one cannot spend it all.
+const advisoryShare = 3
+
+// scanLimits resolves the scan's time limit (scanTimeout) and the per-advisory one:
+// -advisory-timeout / ASSAY_ADVISORY_TIMEOUT when set, 0 for none, and otherwise a third of the scan's
+// time limit, none when the scan has none.
+func (f *runFlags) scanLimits() (scan, perAdvisory time.Duration, err error) {
+	scan, err = f.scanTimeout()
+	if err != nil {
+		return 0, 0, err
+	}
+	v := flagOrEnv(*f.perAdvisoryRaw, os.Getenv(envAdvisoryTimeout))
+	if v == "" {
+		return scan, scan / advisoryShare, nil
+	}
+	perAdvisory, err = time.ParseDuration(v)
+	if err != nil || perAdvisory < 0 {
+		return 0, 0, fmt.Errorf("-advisory-timeout=%q: want a positive duration such as 10m, or 0 for no limit", v)
+	}
+	return scan, perAdvisory, nil
 }
 
 // scanBudget is a run's two contexts. analysis bounds acquisition, inventory and the advisory loop;

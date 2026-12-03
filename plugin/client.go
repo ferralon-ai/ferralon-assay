@@ -47,12 +47,34 @@ func WithRunCacheDir(dir string) Option {
 // travels on the child's environment rather than on the plugin protocol.
 const goRunCacheDirEnv = brand.EnvPrefix + "_GO_RUN_CACHE_DIR"
 
+// goLockWaitMarkerEnv carries the path WithLockWaitMarker sets to the subprocess, as
+// goRunCacheDirEnv carries the run cache.
+const goLockWaitMarkerEnv = brand.EnvPrefix + "_GO_LOCK_WAIT_MARKER"
+
+type lockWaitMarkerKey struct{}
+
+// WithLockWaitMarker returns ctx carrying path, a file each Go analyzer subprocess a call on ctx
+// starts creates when it begins waiting for another process's compute of a run cache entry, and
+// removes when it stops. The caller reads it to tell time an analysis spent waiting on that compute
+// from time it spent on its own work. An empty path sets none.
+func WithLockWaitMarker(ctx context.Context, path string) context.Context {
+	if path == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, lockWaitMarkerKey{}, path)
+}
+
+func lockWaitMarker(ctx context.Context) string {
+	path, _ := ctx.Value(lockWaitMarkerKey{}).(string)
+	return path
+}
+
 // NewGoPlugin constructs the subprocess-backed plugin client. Binary discovery (§4.4):
 // an explicit path via WithBinaryPath takes precedence; otherwise exec.LookPath resolves
 // BinaryName("go") on PATH. The run cache is off unless WithRunCacheDir turns it on, whatever
 // the host's environment says.
 func NewGoPlugin(opts ...Option) (LanguagePlugin, error) {
-	p := &goPlugin{env: []string{goRunCacheDirEnv + "="}}
+	p := &goPlugin{env: []string{goRunCacheDirEnv + "=", goLockWaitMarkerEnv + "="}}
 	for _, opt := range opts {
 		opt(p)
 	}
@@ -74,7 +96,16 @@ func (*goPlugin) Language() string { return "go" }
 // instrument site covers them all, and it cannot drift per-language since there is only one body.
 func (p *goPlugin) run(ctx context.Context, req Request) (*Response, error) {
 	p.ensureMetrics()
-	return runSubprocessCall(ctx, p.bin, p.Language(), &p.metrics, req, p.env...)
+	return runSubprocessCall(ctx, p.bin, p.Language(), &p.metrics, req, p.callEnv(ctx)...)
+}
+
+// callEnv is the environment a call on ctx adds to its subprocess: the plugin's, then the lock-wait
+// marker ctx carries (WithLockWaitMarker).
+func (p *goPlugin) callEnv(ctx context.Context) []string {
+	if m := lockWaitMarker(ctx); m != "" {
+		return append(p.env[:len(p.env):len(p.env)], goLockWaitMarkerEnv+"="+m)
+	}
+	return p.env
 }
 
 func (p *goPlugin) IndexSymbols(ctx context.Context, req IndexSymbolsRequest) (SymbolIndexResult, error) {

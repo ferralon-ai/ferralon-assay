@@ -40,15 +40,35 @@ func parseDepFile(module string, f depFile) parseResult {
 // errParseBackstop reports a dependency file parse cut off at depFileParseBackstop.
 var errParseBackstop = errors.New("dependency file parse ran past the backstop")
 
+// depReadLimits is one run's copy of the limits above. A run reads them once, before it starts
+// the workers that use them: a worker or parse it abandons runs on after the run returns, and
+// must not read a package variable a test has since restored.
+type depReadLimits struct {
+	workPerRune, workFloor int64
+	backstop               time.Duration
+	sourceCap              int64
+	parse                  func(module string, f depFile) parseResult
+}
+
+func currentDepReadLimits() depReadLimits {
+	return depReadLimits{
+		workPerRune: depWorkPerRune,
+		workFloor:   depWorkFloor,
+		backstop:    depFileParseBackstop,
+		sourceCap:   depRunSourceCap,
+		parse:       depParser,
+	}
+}
+
 // parseDepSource parses one dependency file under the per-file limits. It returns
 // errParseBackstop when the backstop cut the parse off, and ctx's error when ctx ended first.
-func parseDepSource(ctx context.Context, module string, f depFile) (parseResult, error) {
-	if !depWorkWithin(string(f.data)) {
+func parseDepSource(ctx context.Context, lim depReadLimits, module string, f depFile) (parseResult, error) {
+	if !lim.workWithin(string(f.data)) {
 		return parseResult{module: module, skipped: true}, nil
 	}
 	done := make(chan parseResult, 1)
-	go func() { done <- depParser(module, f) }()
-	t := time.NewTimer(depFileParseBackstop)
+	go func() { done <- lim.parse(module, f) }()
+	t := time.NewTimer(lim.backstop)
 	defer t.Stop()
 	select {
 	case pr := <-done:
@@ -62,10 +82,10 @@ func parseDepSource(ctx context.Context, module string, f depFile) (parseResult,
 	}
 }
 
-func depWorkWithin(src string) bool {
+func (lim depReadLimits) workWithin(src string) bool {
 	clean, _ := lexJS(src)
 	n := int64(len(clean))
-	return depScanWork(clean, []rune(src)) <= depWorkPerRune*n+depWorkFloor
+	return depScanWork(clean, []rune(src)) <= lim.workPerRune*n+lim.workFloor
 }
 
 // depScanWork estimates the runes the parser's forward scans visit on clean (lexJS output) and

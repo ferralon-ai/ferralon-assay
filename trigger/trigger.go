@@ -192,10 +192,11 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 	// here; the admitted slice is plain VulnRefs with band stripped, so band never crosses
 	// the S1 seam into a pipeline/verdict struct (inv.5). Fail-open: an absent band admits.
 	// The same gate orders the loop: by band, then the advisories the stored report holds a
-	// scan_cut_short row for, then by the run's EPSS/KEV signals (KEV-listed, then EPSS
-	// descending, then the rest in input order), so a scan that stops early has retried what the
-	// last one left and then assessed the likeliest-exploited advisories; with no signals or prior
-	// the order is the input's.
+	// scan_cut_short row for, then every advisory it holds no advisory_time_limit row for, then
+	// by the run's EPSS/KEV signals (KEV-listed, then EPSS descending, then the rest in input
+	// order), so a scan that stops early has retried what the last one left and then assessed the
+	// likeliest-exploited advisories, and an advisory the last run capped is retried only with
+	// what the rest of its band leaves; with no signals or prior the order is the input's.
 	var prior *statestore.State
 	if readPrior != nil {
 		var err error
@@ -220,7 +221,8 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 	// DECLARED as a scan-level partiality note (C3), never a silently short SBOM that would feed a
 	// later CVE-watch a shrunken query set. Coordinate-specific advisory resolution is RETAINED
 	// unchanged in the loop below (advisoryFromArtifacts still serves the finding path — §4.1 / C5).
-	analysis := analysisOr(req.Analysis, ctx)
+	analysis, stopScan := analysisOr(req.Analysis, ctx)
+	defer stopScan()
 	assessOpts := scanOptions(req.AssessOptions)
 	inv, invLanguage, launch, err := inventoryWithin(analysis, req.Codebase, req.AssessOptions...)
 	if err != nil {
@@ -249,6 +251,8 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 	// cut and rows count the rows the scan stopped before assessing and all rows, sibling
 	// instances included, so the note's count is the number of scan_cut_short rows.
 	cut, rows, carriedAssessed := 0, len(admitted.Admitted), 0
+	// capped is whether a row, a sibling instance's included, ran past the per-advisory time limit.
+	capped := false
 	var assessed []report.Advisory
 	passes := newAdvisoryPasses(analysis, requestsFor(admitted.Admitted, req.Codebase), assessOpts)
 	defer passes.close()
@@ -256,15 +260,20 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 		areq := assessment.Request{Vulnerability: adv, Codebase: req.Codebase}
 		st, assessmentID, stopped, err := passes.assess(i)
 		if stopped {
-			b.AddFinding(cutShortFinding(adv))
+			b.AddFinding(cutShortFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...)))
 			cut++
+			continue
+		}
+		if limit, ok := cappedBy(err); ok {
+			b.AddFinding(cappedFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...), limit))
+			capped = true
 			continue
 		}
 		if err != nil {
 			// One advisory's analysis failing must not abort the scan: a run with no Report
 			// renders downstream as a run with no findings. The advisories that resolved keep
 			// their verdicts, and the one that did not gets an undetermined row.
-			b.AddFinding(assessFailureFinding(adv, err))
+			b.AddFinding(assessFailureFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...), err))
 			b.AddPartiality(assessFailureNote(adv, err))
 			continue
 		}
@@ -296,11 +305,15 @@ func baselineReport(ctx context.Context, req BaselineRequest, readPrior func() (
 			if sf.UndeterminedReason == report.ReasonScanCutShort {
 				cut++
 			}
+			capped = capped || sf.UndeterminedReason == report.ReasonAdvisoryTimeLimit
 		}
 		b.AddPartiality(sibNotes...)
 	}
 	if cut > 0 {
 		b.AddPartiality(cutShortNote(cut, rows, stopCause(analysis), carriedAssessed))
+	}
+	if capped {
+		b.AddPartiality(cappedNote(advisoryTimeLimit(analysis)))
 	}
 
 	b.WithProvenance(withSignals(report.Provenance{
@@ -378,14 +391,19 @@ type PRInheritResult struct {
 	// AssessedAdvisories names the fast path's work-set advisories the baseline holds no
 	// usable row for — no row, or a scan_cut_short one, which says nothing — that this run
 	// assessed, a failed assessment included; each id once even when two sources share it.
-	// An advisory this run's own stop cut short is in CutShortAdvisories instead. Empty on
-	// the slow path, and on a fast path with a usable row for every advisory.
+	// An advisory this run's own stop cut short is in CutShortAdvisories instead, and one stopped
+	// at the per-advisory time limit in CappedAdvisories. Empty on the slow path, and on a fast
+	// path with a usable row for every advisory.
 	AssessedAdvisories []string
 	// CutShortAdvisories names the fast path's work-set advisories with no usable baseline
 	// row that this run's stop reached before they were assessed, each id once; each has a
 	// scan_cut_short row. An id two sources share is named in each list a source of it
 	// belongs to. Empty on the slow path, and on a fast path the stop cut no advisory short.
 	CutShortAdvisories []string
+	// CappedAdvisories names the fast path's work-set advisories with no usable baseline row
+	// whose analysis this run stopped at the per-advisory time limit, each id once; each has an
+	// advisory_time_limit row. Empty on the slow path.
+	CappedAdvisories []string
 }
 
 // RunPRInherit decides between the fast path and re-analysis and returns the PR's Report.
@@ -433,16 +451,14 @@ func RunPRInherit(ctx context.Context, store statestore.StateStore, req PRInheri
 			return nil, err
 		}
 		res := &PRInheritResult{Report: rep, Inherited: true}
-		cut := make(map[string]struct{})
-		for _, f := range fresh {
-			if f.UndeterminedReason == report.ReasonScanCutShort {
-				cut[f.Advisory.ID+"\x00"+f.Advisory.Source] = struct{}{}
-			}
-		}
+		reasons := noVerdictReasons(fresh)
 		for _, adv := range unrowed {
 			list := &res.AssessedAdvisories
-			if _, ok := cut[adv.ID+"\x00"+adv.Source]; ok {
+			switch reasons[adv.ID+"\x00"+adv.Source] {
+			case report.ReasonScanCutShort:
 				list = &res.CutShortAdvisories
+			case report.ReasonAdvisoryTimeLimit:
+				list = &res.CappedAdvisories
 			}
 			// unrowed holds one entry per (id, source), so two sources sharing an id would name it twice.
 			if !slices.Contains(*list, adv.ID) {

@@ -65,6 +65,57 @@ func TestScanTimeout_FlagOverEnv(t *testing.T) {
 	}
 }
 
+// TestAdvisoryTimeoutEnvName: the variable the CLI reads is the one the report's capped note names.
+func TestAdvisoryTimeoutEnvName(t *testing.T) {
+	if envAdvisoryTimeout != trigger.EnvAdvisoryTimeout {
+		t.Fatalf("envAdvisoryTimeout = %q, trigger.EnvAdvisoryTimeout = %q; want equal", envAdvisoryTimeout, trigger.EnvAdvisoryTimeout)
+	}
+}
+
+// TestScanLimits_PerAdvisory: the per-advisory limit is a third of the scan's unless set, none
+// when the scan has none; the flag beats the environment, and 0 sets no limit.
+func TestScanLimits_PerAdvisory(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		env     string
+		scan    string
+		want    time.Duration
+		wantErr bool
+	}{
+		{name: "a third of the Action default", scan: "15m", want: 5 * time.Minute},
+		{name: "scales with the scan limit", args: []string{"-scan-timeout=45m"}, want: 15 * time.Minute},
+		{name: "no scan limit, no per-advisory limit"},
+		{name: "env", scan: "15m", env: "8m", want: 8 * time.Minute},
+		{name: "flag over env", args: []string{"-advisory-timeout=2m"}, scan: "15m", env: "8m", want: 2 * time.Minute},
+		{name: "zero is no limit", scan: "15m", env: "0", want: 0},
+		{name: "set without a scan limit", env: "4m", want: 4 * time.Minute},
+		{name: "negative rejected", args: []string{"-advisory-timeout=-1m"}, wantErr: true},
+		{name: "malformed rejected", env: "five", wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(envScanTimeout, tc.scan)
+			t.Setenv(envAdvisoryTimeout, tc.env)
+			fs := flag.NewFlagSet("baseline", flag.ContinueOnError)
+			f := registerRunFlags(fs)
+			if err := fs.Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			_, got, err := f.scanLimits()
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "-advisory-timeout") {
+					t.Fatalf("err = %v, want an -advisory-timeout error", err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("scanLimits() per-advisory = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // TestScanBudget_Split: analysis ends a reserve before the hard end, which is a tenth of the limit
 // capped at 2m; flush ends at the hard end. Without a limit neither has a deadline.
 func TestScanBudget_Split(t *testing.T) {
@@ -554,5 +605,12 @@ func TestActionScanTimeoutDefault(t *testing.T) {
 	}
 	if got, err := f.scanTimeout(); err != nil || got != 15*time.Minute {
 		t.Fatalf("scanTimeout() on the Action default = %v, %v; want 15m", got, err)
+	}
+	adv, ok := action.Inputs["advisory-timeout"]
+	if !ok || adv.Default != "" {
+		t.Fatalf("advisory-timeout input = %+v (present %v), want one defaulting empty", adv, ok)
+	}
+	if want := envAdvisoryTimeout + ": ${{ inputs.advisory-timeout }}"; !strings.Contains(string(body), want) {
+		t.Fatalf("action.yml does not forward the input as %q", want)
 	}
 }

@@ -92,7 +92,7 @@ func (c UndeterminedCause) NextAction() string {
 // surfaces show its raw code.
 func CauseOfReason(reason string) UndeterminedCause {
 	switch reason {
-	case ReasonScanCutShort, ReasonDependencyNotFetched:
+	case ReasonScanCutShort, ReasonAdvisoryTimeLimit, ReasonDependencyNotFetched:
 		return CauseScanIncomplete
 	case ReasonPackageVersionUnresolved, ReasonOwnReleaseVersionUnknown, ReasonAnalysisDidNotRun, ReasonBuildContextNotCompared:
 		return CauseMissingContext

@@ -821,22 +821,24 @@ type Provenance struct {
 	Timings *RunTimings `json:"timings,omitempty"`
 }
 
-// RunTimings is the wall time of one scan pass: end to end, and per pipeline stage summed over
-// every advisory the pass assessed. The gap between WallSeconds and the stage sum is the work done
-// outside the per-advisory pipeline (acquisition, work-set resolution, publication).
+// RunTimings is the wall time of one scan pass: end to end, and per stage. Stages holds each
+// pipeline stage summed over every advisory the pass assessed, and work_set, which is not a
+// pipeline stage but the once-per-pass work-set phase. The gap between WallSeconds and the stage
+// sum is the work done outside both (acquisition, publication).
 type RunTimings struct {
 	// WallSeconds is the elapsed time from the start of the run mode to the publication of this
 	// Report.
 	WallSeconds float64 `json:"wall_seconds"`
-	// Stages lists each pipeline stage in the order it first ran.
+	// Stages lists each pipeline stage, and work_set, in the order it first ran.
 	Stages []StageTiming `json:"stages,omitempty"`
 }
 
-// StageTiming is one pipeline stage's accumulated wall time over a pass.
+// StageTiming is one stage's accumulated wall time over a pass.
 type StageTiming struct {
-	// Stage is the pipeline stage name (e.g. "reachability_ingress").
+	// Stage is the pipeline stage name (e.g. "reachability_ingress"), or work_set.
 	Stage string `json:"stage"`
-	// Runs is how many times the stage ran — once per advisory that reached it.
+	// Runs is how many times the stage ran: once per advisory that reached a pipeline stage, and
+	// once for work_set on a scan-path run (a cve-watch run resolves no work set, so has none).
 	Runs int `json:"runs"`
 	// Seconds is the stage's total wall time across those runs.
 	Seconds float64 `json:"seconds"`
@@ -1146,6 +1148,12 @@ const (
 	// the row says nothing about the codebase. As a scan-level note it names the cause, how many
 	// advisories were not assessed, and how to give the scan more time.
 	ReasonScanCutShort = "scan_cut_short"
+	// ReasonAdvisoryTimeLimit: this advisory's analysis ran past the per-advisory time limit, so
+	// it was stopped and the scan went on to the next advisory. Nothing the stopped analysis
+	// produced is kept, so the row says nothing about the codebase. The row's detail names the
+	// limit, which defaults to a third of the scan's time limit; a later cve-watch run assesses
+	// the advisory again. As a scan-level note it names the limit and how to raise it.
+	ReasonAdvisoryTimeLimit = "advisory_time_limit"
 	// ReasonDependencyNotFetched: the advisory was last assessed on a run that read less of the
 	// dependency code its lock pins (the fetch fell back, or a registry failed some packages),
 	// and no run that read it has assessed the advisory since. The verdict that run reached rests

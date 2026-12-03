@@ -34,11 +34,13 @@ const (
 	undetC       = `{"advisory":{"id":"GO-9","source":"osv"},"verdict":"undetermined","undetermined_reason":"package_version_unresolved","evidence":{}}`
 	cutShort     = `{"advisory":{"id":"GO-10","source":"osv"},"verdict":"undetermined","undetermined_reason":"scan_cut_short","evidence":{}}`
 	cutShortNote = `{"reason":"scan_cut_short","detail":"1 of 4 advisories were not assessed: the scan reached its 22m limit"}`
+	capped       = `{"advisory":{"id":"GO-12","source":"osv"},"verdict":"undetermined","undetermined_reason":"advisory_time_limit","evidence":{}}`
+	cappedNote   = `{"reason":"advisory_time_limit","detail":"5m0s per-advisory time limit this run"}`
 	// disqNoBasisIntake is an intake disqualification as scanners through v0.6.0 wrote it: no basis,
 	// the grounds only in the detail line. disqNoBasisCatchAll is a disqualification with no basis
 	// and the scanner's line for a reason code it does not recognise.
-	disqNoBasisIntake   = `{"advisory":{"id":"GO-12","source":"osv"},"verdict":"disqualified","evidence":{"detail":"` + intakeLine + `"}}`
-	disqNoBasisCatchAll = `{"advisory":{"id":"GO-13","source":"osv"},"verdict":"disqualified","evidence":{"detail":"` + catchAllLine + `"}}`
+	disqNoBasisIntake   = `{"advisory":{"id":"GO-13","source":"osv"},"verdict":"disqualified","evidence":{"detail":"` + intakeLine + `"}}`
+	disqNoBasisCatchAll = `{"advisory":{"id":"GO-14","source":"osv"},"verdict":"disqualified","evidence":{"detail":"` + catchAllLine + `"}}`
 )
 
 // intakeLine is the scanner's ecosystem-mismatch line; catchAllLine is its line for a
@@ -109,6 +111,8 @@ func TestEvaluate(t *testing.T) {
 		unverifiable []string
 		reasons      []ReasonCount
 		truncated    bool
+		// detail and plain, when set, are the first failure's detail and its plain-words form.
+		detail, plain string
 	}{
 		{name: "grounded not_exploitable passes", sr: withReport(ok(), reportJSON(neGrounded, "")), pass: true},
 		{name: "ungrounded not_exploitable is a malformed report", sr: withReport(ok(), reportJSON(neGrounded+","+neUngrounded, "")),
@@ -119,7 +123,7 @@ func TestEvaluate(t *testing.T) {
 		{name: "disqualified on an intake basis is unverifiable, not failed", sr: withReport(ok(), reportJSON(disqIntake, "")),
 			pass: true, unverifiable: []string{"GO-5"}},
 		{name: "disqualified with no basis and an intake line is unverifiable, not failed", sr: withReport(ok(), reportJSON(disqNoBasisIntake, "")),
-			pass: true, unverifiable: []string{"GO-12"}},
+			pass: true, unverifiable: []string{"GO-13"}},
 		{name: "disqualified with no basis and any other line is a malformed report", sr: withReport(ok(), reportJSON(disqNoBasisCatchAll, "")),
 			kinds: []string{KindMalformed}},
 		{name: "disqualified on a refutation basis is a malformed report", sr: withReport(ok(), reportJSON(disqStatic, "")),
@@ -128,6 +132,14 @@ func TestEvaluate(t *testing.T) {
 			pass: true, reasons: []ReasonCount{{"advisory_symbol_absent", 2}, {"package_version_unresolved", 1}}},
 		{name: "a truncated scan fails", sr: withReport(ok(), reportJSON(neGrounded+","+cutShort, cutShortNote)),
 			kinds: []string{KindTruncated}, truncated: true, reasons: []ReasonCount{{"scan_cut_short", 1}}},
+		{name: "a capped advisory fails", sr: withReport(ok(), reportJSON(neGrounded+","+capped, cappedNote)),
+			kinds: []string{KindCapped}, findings: []string{"GO-12"}, reasons: []ReasonCount{{"advisory_time_limit", 1}},
+			detail: "1 advisories ran past the per-advisory time limit and have no verdict",
+			plain:  "1 advisories ran out of their per-advisory time (GO-12)"},
+		{name: "a capped note with no capped row still fails", sr: withReport(ok(), reportJSON(neGrounded, cappedNote)),
+			kinds:  []string{KindCapped},
+			detail: "the report notes advisories that ran past the per-advisory time limit, but no row names one",
+			plain:  "advisories ran out of their per-advisory time"},
 		{name: "malformed JSON", sr: withReport(ok(), `{"schema_version":`), kinds: []string{KindMalformed}},
 		{name: "unknown schema version", sr: withReport(ok(), strings.Replace(reportJSON("", ""), "tegron.report.v3", "tegron.report.v9", 1)),
 			kinds: []string{KindMalformed}},
@@ -162,6 +174,12 @@ func TestEvaluate(t *testing.T) {
 			if res.ScanTruncated != tc.truncated {
 				t.Errorf("truncated = %v, want %v", res.ScanTruncated, tc.truncated)
 			}
+			if tc.detail != "" && res.Failures[0].Detail != tc.detail {
+				t.Errorf("detail = %q, want %q", res.Failures[0].Detail, tc.detail)
+			}
+			if tc.plain != "" && plainFailure(res.Failures[0]) != tc.plain {
+				t.Errorf("plain = %q, want %q", plainFailure(res.Failures[0]), tc.plain)
+			}
 		})
 	}
 }
@@ -174,15 +192,15 @@ func TestAssessReport_EmptyBasisDisqualified(t *testing.T) {
 			Evidence: report.EvidenceSummary{Detail: detail}}
 	}
 	var res RepoResult
-	assessReport(&res, report.Report{Advisories: []report.AdvisoryFinding{disq("GO-12", intakeLine), disq("GO-13", catchAllLine)}})
+	assessReport(&res, report.Report{Advisories: []report.AdvisoryFinding{disq("GO-13", intakeLine), disq("GO-14", catchAllLine)}})
 	if got := strings.Join(kinds(res.Failures), ","); got != KindUngroundedDisq {
 		t.Fatalf("failure kinds = %q, want %q", got, KindUngroundedDisq)
 	}
-	if got := strings.Join(res.Failures[0].Findings, ","); got != "GO-13" {
-		t.Errorf("findings = %q, want GO-13", got)
+	if got := strings.Join(res.Failures[0].Findings, ","); got != "GO-14" {
+		t.Errorf("findings = %q, want GO-14", got)
 	}
-	if got := strings.Join(res.Unverifiable, ","); got != "GO-12" {
-		t.Errorf("unverifiable = %q, want GO-12", got)
+	if got := strings.Join(res.Unverifiable, ","); got != "GO-13" {
+		t.Errorf("unverifiable = %q, want GO-13", got)
 	}
 }
 

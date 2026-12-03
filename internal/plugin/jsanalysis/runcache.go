@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 )
@@ -60,4 +61,32 @@ func runCached(ctx context.Context, kind string, key []string, compute func() ([
 		}
 	}
 	return b, nil
+}
+
+// runCachedJSON is runCached for a value stored as its JSON encoding. A computed value is returned as
+// computed, never through its encoding, so an encoding that drops a field shows as a replay that
+// differs from a compute. An entry that does not decode is recomputed and not stored.
+func runCachedJSON[T any](ctx context.Context, kind string, key []string, compute func() (T, error)) (T, error) {
+	var fresh T
+	computed := false
+	b, err := runCached(ctx, kind, key, func() ([]byte, error) {
+		v, err := compute()
+		if err != nil {
+			return nil, err
+		}
+		fresh, computed = v, true
+		return json.Marshal(v)
+	})
+	if computed {
+		return fresh, nil
+	}
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	var v T
+	if json.Unmarshal(b, &v) != nil {
+		return compute()
+	}
+	return v, nil
 }

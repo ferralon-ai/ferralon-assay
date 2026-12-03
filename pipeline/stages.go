@@ -242,8 +242,9 @@ func AssessStages(opts ...AssessOption) []Stage {
 	)
 }
 
-// reachabilityStage is the reachability_ingress stage cfg configures. The warms read the entry
-// points and override an advisory's stage hands the lane from it, so they cannot read other fields.
+// reachabilityStage is the reachability_ingress stage cfg configures. The warms and AssessStages
+// share this constructor, so the entry points and override a warm reads cannot drift from the ones
+// an advisory's stage hands the lane.
 func (cfg *AssessConfig) reachabilityStage() reachabilityIngress {
 	return reachabilityIngress{plugin: cfg.Plugin, subjectToolchain: cfg.SubjectToolchainReachability, skipDisqualified: cfg.SkipDisqualifiedAnalysis, deps: cfg.DependencyAcquisition,
 		libraryEntrypoints: cfg.LibraryEntrypoints, entrypoints: cfg.Entrypoints, strict: cfg.Strict}

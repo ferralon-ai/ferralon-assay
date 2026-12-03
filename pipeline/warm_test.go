@@ -377,8 +377,90 @@ func TestWarmRunCacheJS(t *testing.T) {
 	}
 }
 
-// TestReachabilityStageIsAssessStages pins that the reachability stage the warms read their entry
-// points and override from is the one AssessStages runs, every field set from the scan's options.
+// TestWarmRunCacheGoLibraryEntrypoints pins that a Go build is warmed under the library-entrypoints
+// statement its advisories' reachability stage hands the lane: the WithLibraryEntrypoints one, else
+// the one a go:library= clause of the entrypoints input routes to the go lane, with Base set to the
+// checkout root, which for a nested module lies above the build directory; none when neither is given.
+func TestWarmRunCacheGoLibraryEntrypoints(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as the stand-in plugin binary")
+	}
+	const caseID = "c1"
+	tests := []struct {
+		name        string
+		statement   *plugin.LibraryEntrypoints
+		entrypoints string
+		want        func(root string) *plugin.LibraryEntrypoints
+	}{
+		{
+			name:      "WithLibraryEntrypoints",
+			statement: &plugin.LibraryEntrypoints{Mode: plugin.LibraryEntrypointsPaths, Include: []string{"pkg/api"}, Exclude: []string{"pkg/api/internal"}},
+			want: func(root string) *plugin.LibraryEntrypoints {
+				return &plugin.LibraryEntrypoints{Mode: plugin.LibraryEntrypointsPaths, Include: []string{"pkg/api"}, Exclude: []string{"pkg/api/internal"}, Base: root}
+			},
+		},
+		{
+			name:        "go:library clause",
+			entrypoints: "go:library=pkg/api",
+			want: func(root string) *plugin.LibraryEntrypoints {
+				return &plugin.LibraryEntrypoints{Mode: plugin.LibraryEntrypointsPaths, Include: []string{"pkg/api"}, Base: root}
+			},
+		},
+		{name: "neither", want: func(string) *plugin.LibraryEntrypoints { return nil }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			build := filepath.Join(root, "module")
+			store := artifact.NewMemStore()
+			putJSON(t, store, caseID, artifact.TypeInventory, map[string]string{"language": "go", "build_dir": build, "checkout_root": root})
+
+			seen := filepath.Join(t.TempDir(), "request.json")
+			in := filepath.Join(t.TempDir(), "in.json")
+			bin := filepath.Join(t.TempDir(), "assay-plugin-go")
+			script := fmt.Sprintf("#!/bin/sh\ncat >'%s'\ncp '%s' '%s'\nprintf '%%s\\n' '{\"protocol\":\"%s\",\"warm_run_cache\":{\"steps\":[{\"kind\":\"callgraph\",\"outcome\":\"stored\"}]}}'\n",
+				in, in, seen, plugin.ProtocolVersion)
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			p, err := plugin.NewGoPlugin(plugin.WithBinaryPath(bin), plugin.WithRunCacheDir(t.TempDir()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			entrypoints, err := plugin.ParseEntryOverrides(tt.entrypoints)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := []AssessOption{WithPlugin(plugin.Memoize(p)), WithEntrypoints(entrypoints)}
+			if tt.statement != nil {
+				opts = append(opts, WithLibraryEntrypoints(*tt.statement))
+			}
+
+			got := WarmRunCache(context.Background(), store, caseID, assessment.Request{Vulnerability: assessment.VulnRef{ID: "GO-2024-0001"}}, nil, opts...)
+			if want := (WarmOutcome{Done: true, Ran: true, Detail: "1 Go advisories: callgraph=stored"}); got != want {
+				t.Errorf("WarmRunCache = %+v, want %+v", got, want)
+			}
+			b, err := os.ReadFile(seen)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var req plugin.Request
+			if err := json.Unmarshal(b, &req); err != nil {
+				t.Fatalf("decode %s: %v", b, err)
+			}
+			if req.Op != plugin.OpWarmRunCache || req.WarmRunCache == nil {
+				t.Fatalf("request = %s, want %s", b, plugin.OpWarmRunCache)
+			}
+			if w := req.WarmRunCache.LibraryEntrypoints; !reflect.DeepEqual(w, tt.want(root)) {
+				t.Errorf("warm library entrypoints %+v, want %+v", w, tt.want(root))
+			}
+		})
+	}
+}
+
+// TestReachabilityStageIsAssessStages pins that the reachability stage cfg.reachabilityStage builds
+// is the one AssessStages runs, with every field set from the scan's options. It does not run a warm;
+// the warms' requests are pinned by TestWarmRunCacheJS and TestWarmRunCacheGoLibraryEntrypoints.
 func TestReachabilityStageIsAssessStages(t *testing.T) {
 	entrypoints, err := plugin.ParseEntryOverrides("!js:bin:tool")
 	if err != nil {

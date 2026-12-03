@@ -94,6 +94,7 @@ govulncheck -db file://$DB -format json    ./... > $OUT/govulncheck.json
 **Scoring.**
 - The denominator is every OpenVEX statement govulncheck marks `not_affected`, for each module it names.
 - Each statement is matched to Assay's report row for the same advisory, by ID or alias, and the same module. A row the scan never reached carries no module, so it matches by ID alone.
+- At this commit a row the scan never reached also carries no aliases, only the ID Assay selected, which is often the GHSA record rather than the GO one govulncheck names. For those rows the aliases are read from the same pinned advisory corpus the scan used. Without that, 14 cut-short rows would show as missing from Assay's report.
 - A statement counts as cleared when Assay's verdict is `not_exploitable` or `disqualified`.
 - The safety check uses govulncheck's JSON output. Any advisory and module pair with a finding whose first trace frame names a function counts as symbol-reachable, and Assay must clear none of those pairs.
 
@@ -109,14 +110,13 @@ govulncheck -db file://$DB -format json    ./... > $OUT/govulncheck.json
 
 - Assay cleared 10 of govulncheck's 126 `not_affected` rows.
 - Of the other 116 rows:
-  - 92 were never assessed because the scan reached its 15m limit;
-  - 9 carry a named reason;
-  - 15 have no Assay row for that advisory.
+  - 106 were never assessed because the scan reached its 15m limit;
+  - 10 carry a named reason.
 - **Safety held.** Assay cleared no advisory that govulncheck reaches at the symbol level. Both tools exited 0 on every repository.
 
 **Casdoor does not count as a measurement.** Before its advisory phase, its run-cache warm was killed when the runner VM ran out of memory. The VM's kernel log shows `Out of memory: Killed process … (assay-plugin-go)`. That is a limit of the 12 GiB runner, not a verdict on Assay. All 4 of casdoor's `not_affected` rows were cut short by the scan limit. Without casdoor, Assay cleared 10 of 122.
 
-**The 15m scan limit is now the binding constraint on Go parity.** All four scans reached it. At the default limit, 92 of the 126 `not_affected` rows are never assessed, so Assay has nothing to clear them with. Each of those rows names the limit as its reason (`scan_cut_short`).
+**The 15m scan limit is now the binding constraint on Go parity.** All four scans reached it. At the default limit, 106 of the 126 `not_affected` rows are never assessed, so Assay has nothing to clear them with. Each of those rows names the limit as its reason (`scan_cut_short`).
 
 ## Row ledger
 
@@ -127,8 +127,6 @@ Every row govulncheck marks `not_affected`, with Assay's verdict and, where it d
 - `analysis_did_not_run`: the steps that would locate this advisory's code did not run.
 - `vulnerable_symbol_absent`: this is the basis for a clear.
 
-A dash means Assay's report has no row for the advisory.
-
 | repo | advisory | module@version | govulncheck justification | Assay verdict | Assay reason | outcome |
 |---|---|---|---|---|---|---|
 | alist | GO-2025-4233 | github.com/quic-go/quic-go@v0.55.0 | vulnerable_code_not_present | not_exploitable | vulnerable_symbol_absent | cleared |
@@ -137,6 +135,7 @@ A dash means Assay's report has no row for the advisory.
 | alist | GO-2026-5466 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | not_exploitable | vulnerable_symbol_absent | cleared |
 | alist | GO-2026-5596 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | not_exploitable | vulnerable_symbol_absent | cleared |
 | alist | GO-2026-6462 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | not_exploitable | vulnerable_symbol_absent | cleared |
+| alist | GO-2024-2631 | gopkg.in/square/go-jose.v2@v2.6.0 | vulnerable_code_not_in_execute_path | undetermined | analysis_did_not_run | not cleared: named reason |
 | alist | GO-2025-4006 | stdlib@v1.25.0 | vulnerable_code_not_in_execute_path | undetermined | go_toolchain_not_scanned | not cleared: named reason |
 | alist | GO-2026-4342 | stdlib@v1.25.0 | vulnerable_code_not_present | undetermined | go_toolchain_not_scanned | not cleared: named reason |
 | alist | GO-2026-4977 | stdlib@v1.25.0 | vulnerable_code_not_in_execute_path | undetermined | go_toolchain_not_scanned | not cleared: named reason |
@@ -155,20 +154,30 @@ A dash means Assay's report has no row for the advisory.
 | alist | GO-2026-4962 | golang.org/x/image@v0.19.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-4970 | stdlib@v1.25.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-5005 | golang.org/x/crypto@v0.46.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| alist | GO-2026-5015 | golang.org/x/crypto@v0.46.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-5016 | golang.org/x/crypto@v0.46.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-5024 | golang.org/x/sys@v0.39.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-5033 | golang.org/x/crypto@v0.46.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-5038 | stdlib@v1.25.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-5676 | github.com/quic-go/quic-go@v0.55.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| alist | GO-2026-5775 | github.com/go-chi/chi/v5@v5.0.12 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| alist | GO-2026-5777 | github.com/go-chi/chi/v5@v5.0.12 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-5932 | golang.org/x/crypto@v0.46.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-5942 | golang.org/x/net@v0.48.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| alist | GO-2026-6181 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6182 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| alist | GO-2026-6183 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6184 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6185 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6186 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6187 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| alist | GO-2026-6188 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| alist | GO-2026-6189 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| alist | GO-2026-6190 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6191 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6195 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| alist | GO-2026-6196 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| alist | GO-2026-6197 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6199 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6441 | google.golang.org/grpc@v1.79.3 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6457 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
@@ -179,22 +188,12 @@ A dash means Assay's report has no row for the advisory.
 | alist | GO-2026-6604 | stdlib@v1.25.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6866 | golang.org/x/net@v0.48.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | alist | GO-2026-6911 | github.com/mark3labs/mcp-go@v0.48.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
-| alist | GO-2024-2631 | gopkg.in/square/go-jose.v2@v2.6.0 | vulnerable_code_not_in_execute_path | — | — | not cleared: no Assay row |
-| alist | GO-2026-5015 | golang.org/x/crypto@v0.46.0 | vulnerable_code_not_in_execute_path | — | — | not cleared: no Assay row |
-| alist | GO-2026-5775 | github.com/go-chi/chi/v5@v5.0.12 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
-| alist | GO-2026-5777 | github.com/go-chi/chi/v5@v5.0.12 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
-| alist | GO-2026-6181 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
-| alist | GO-2026-6183 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
-| alist | GO-2026-6188 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
-| alist | GO-2026-6189 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
-| alist | GO-2026-6190 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
-| alist | GO-2026-6196 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
-| alist | GO-2026-6197 | github.com/rclone/rclone@v1.67.0 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
 | kubeedge | GO-2024-3005 | github.com/docker/docker@v26.1.4+incompatible | vulnerable_code_not_present | not_exploitable | vulnerable_symbol_absent | cleared |
 | kubeedge | GO-2026-4887 | github.com/docker/docker@v26.1.4+incompatible | vulnerable_code_not_present | not_exploitable | vulnerable_symbol_absent | cleared |
 | kubeedge | GO-2026-5021 | golang.org/x/crypto@v0.36.0 | vulnerable_code_not_present | not_exploitable | vulnerable_symbol_absent | cleared |
 | kubeedge | GO-2022-0619 | github.com/emicklei/go-restful/v3@v3.7.5-0.20220308211933-7c971ca4d0fd | vulnerable_code_not_in_execute_path | undetermined | advisory_time_limit | not cleared: named reason |
 | kubeedge | GO-2024-2631 | gopkg.in/square/go-jose.v2@v2.6.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
+| kubeedge | GO-2025-3488 | golang.org/x/oauth2@v0.23.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2025-3802 | helm.sh/helm/v3@v3.17.4 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2025-4096 | github.com/opencontainers/runc@v1.2.1 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2025-4097 | github.com/opencontainers/runc@v1.2.1 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
@@ -208,6 +207,8 @@ A dash means Assay's report has no row for the advisory.
 | kubeedge | GO-2026-4942 | github.com/distribution/distribution/v3@v3.0.0-20221208165359-362910506bc2 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-5005 | golang.org/x/crypto@v0.36.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-5006 | golang.org/x/crypto@v0.36.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| kubeedge | GO-2026-5014 | golang.org/x/crypto@v0.36.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
+| kubeedge | GO-2026-5015 | golang.org/x/crypto@v0.36.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-5016 | golang.org/x/crypto@v0.36.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-5024 | golang.org/x/sys@v0.31.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-5025 | golang.org/x/net@v0.37.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
@@ -220,6 +221,7 @@ A dash means Assay's report has no row for the advisory.
 | kubeedge | GO-2026-5617 | github.com/docker/docker@v26.1.4+incompatible | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-5668 | github.com/docker/docker@v26.1.4+incompatible | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-5746 | github.com/docker/docker@v26.1.4+incompatible | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
+| kubeedge | GO-2026-5841 | github.com/klauspost/compress@v1.16.7 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-5879 | oras.land/oras-go/v2@v2.5.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-5880 | oras.land/oras-go/v2@v2.5.0 | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-5882 | oras.land/oras-go/v2@v2.5.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
@@ -233,10 +235,6 @@ A dash means Assay's report has no row for the advisory.
 | kubeedge | GO-2026-6778 | github.com/docker/distribution@v2.8.3+incompatible | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-6860 | golang.org/x/net@v0.37.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
 | kubeedge | GO-2026-6866 | golang.org/x/net@v0.37.0 | vulnerable_code_not_in_execute_path | undetermined | scan_cut_short | not cleared: scan cut short |
-| kubeedge | GO-2025-3488 | golang.org/x/oauth2@v0.23.0 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
-| kubeedge | GO-2026-5014 | golang.org/x/crypto@v0.36.0 | vulnerable_code_not_in_execute_path | — | — | not cleared: no Assay row |
-| kubeedge | GO-2026-5015 | golang.org/x/crypto@v0.36.0 | vulnerable_code_not_in_execute_path | — | — | not cleared: no Assay row |
-| kubeedge | GO-2026-5841 | github.com/klauspost/compress@v1.16.7 | vulnerable_code_not_present | — | — | not cleared: no Assay row |
 | netbird | GO-2026-4887 | github.com/docker/docker@v28.0.1+incompatible | vulnerable_code_not_present | not_exploitable | vulnerable_symbol_absent | cleared |
 | netbird | GO-2024-2631 | gopkg.in/square/go-jose.v2@v2.6.0 | vulnerable_code_not_in_execute_path | undetermined | advisory_time_limit | not cleared: named reason |
 | netbird | GO-2026-4883 | github.com/docker/docker@v28.0.1+incompatible | vulnerable_code_not_present | undetermined | scan_cut_short | not cleared: scan cut short |

@@ -16,6 +16,17 @@ comparison. A fixture passes when its scan is complete, every advisory it carrie
 every finding meets its floor. A worse verdict is a regression (exit 1); a scan that failed, was cut
 short or left an advisory unassessed is incomplete (exit 2).
 
+Each `floorcheck run` writes `summary.json` and `summary.md` beside the fixtures' observations.
+`summary.json` gives each fixture's outcome, its expectation counts and `reachable_grades`: the
+fixture report's `reachable_candidate` rows (`reachable`), and how many of them are graded
+`attacker_tainted`, `control_flow_only`, or carry no grade (`other`). `reachable_grades` is `null`
+when the fixture left no readable `report.json`. `floor.yml`'s summary job merges every fixture's
+`summary.json` into the job summary. When at least one fixture has grades, the job summary shows
+**Reachable rows by grade** below the fixture table: one row per fixture, with `—` for a fixture
+that has no grades. A zero under `attacker_tainted`
+means that grade fired on no row of the fixture. The grades are counts only: they never change an
+outcome or the run's result.
+
 The sections below describe `floorcheck check`, which compares a scan's `report.json` with a demo
 repository listed in `floor/targets.json` and its ledger in `floor/expect/`. `floor.yml` does not
 run it.
@@ -393,6 +404,12 @@ The job summary (and `floor-summary.md` in the artifact) starts with **PASS** or
 - **By repo**: one row per target. The columns are the Assay commit the scanner was built from, the
   corpus policy, verdict counts, the qualified alias sets, the three most common `undetermined_reason` codes, whether the
   scan was truncated, how long the scan took, and the result.
+- **Reachable rows by grade**: one row per target: how many `reachable_candidate` rows the report has,
+  and how many of them are graded `attacker_tainted`, `control_flow_only` or carry no grade (`Other`).
+  A zero under `attacker_tainted` means the grade fired on no row of that repository. It is a count only:
+  it never changes a verdict, a floor bound or the run's result. `floor-summary.json` carries it per
+  repo as `reachable_grades` (`null` when the repo has no readable report). The nightly fixture run
+  reports the same tally per fixture: see [The floor run](#the-floor-run).
 - **Failures**: each failure kind with its details and the offending finding ids (advisory id and
   package).
 - **Showcase lane**: per scan (pinned and floating): corpus release, Go version, duration, peak memory,

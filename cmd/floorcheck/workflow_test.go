@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -238,6 +240,8 @@ func TestFloorWorkflowSummary(t *testing.T) {
 					fs := FixtureSummary{Fixture: name, Outcome: outcome, Counts: Counts{Met: 3}, Unexpected: 7, Drift: 4,
 						Expectations: []ExpectSummary{{Advisory: "CVE-9-" + name, Package: "m", Outcome: OutcomeMet, Floor: "reachable_candidate", Observed: "reachable_candidate"}}}
 					switch outcome {
+					case OutcomePass:
+						fs.Grades = &GradeCounts{Reachable: 3, AttackerTainted: 1, ControlFlowOnly: 2}
 					case OutcomeRegressed:
 						fs.Counts.Regressed, fs.Regressed = 1, []string{"CVE-1 lost"}
 					case OutcomeIncomplete:
@@ -274,6 +278,20 @@ func TestFloorWorkflowSummary(t *testing.T) {
 						t.Errorf("the table lacks %q:\n%s", row, md)
 					}
 				}
+			}
+			// Only a passing fixture here carries grades; the table shows when any fixture does.
+			graded := slices.Contains(slices.Collect(maps.Values(tc.outcomes)), OutcomePass)
+			for name, outcome := range tc.outcomes {
+				row := "| " + name + " | — | — | — | — |"
+				if outcome == OutcomePass {
+					row = "| " + name + " | 3 | 1 | 2 | 0 |"
+				}
+				if graded && outcome != "damaged" && !strings.Contains(string(md), row) {
+					t.Errorf("the grade table lacks %q:\n%s", row, md)
+				}
+			}
+			if has := strings.Contains(string(md), "### Reachable rows by grade"); has != graded {
+				t.Errorf("grade table shown %v, want %v:\n%s", has, graded, md)
 			}
 			verdict := map[int]string{0: "pass", 1: "regressed", 2: "incomplete"}[tc.want]
 			if !strings.HasPrefix(string(md), "## ") || !strings.Contains(strings.SplitN(string(md), "\n", 2)[0], "Floor run "+verdict+": ") {

@@ -672,3 +672,56 @@ func TestSummarizeRunRegressedLine(t *testing.T) {
 		})
 	}
 }
+
+// TestRunSummaryGrades: summary.json carries each fixture's grade tally from the report.json in its
+// observation directory, and null for a fixture that left no readable report.
+func TestRunSummaryGrades(t *testing.T) {
+	graded := func(id string, g report.ReachabilityGrade) report.AdvisoryFinding {
+		f := fv(id, rc)
+		f.Evidence.Grade = g
+		return f
+	}
+	out := t.TempDir()
+	write(t, out, "graded/"+fileReport, string(floorReport(t, []report.AdvisoryFinding{
+		graded("GO-1", report.GradeAttackerTainted), graded("GO-2", report.GradeControlFlowOnly),
+		graded("GO-3", ""), fv("GO-4", und)})))
+	write(t, out, "flow/"+fileReport, string(floorReport(t, []report.AdvisoryFinding{graded("GO-1", report.GradeControlFlowOnly)})))
+	write(t, out, "damaged/"+fileReport, "{")
+	results := []FixtureResult{{Fixture: "graded", Outcome: OutcomePass}, {Fixture: "flow", Outcome: OutcomePass},
+		{Fixture: "damaged", Outcome: OutcomeIncomplete}, {Fixture: "unscanned", Outcome: OutcomeIncomplete}}
+	if err := writeSummary(out, results); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, fileSummaryJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Fixtures []map[string]json.RawMessage `json:"fixtures"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"graded":    `{"reachable":3,"attacker_tainted":1,"control_flow_only":1,"other":1}`,
+		"flow":      `{"reachable":1,"attacker_tainted":0,"control_flow_only":1,"other":0}`,
+		"damaged":   `null`,
+		"unscanned": `null`,
+	}
+	for _, f := range raw.Fixtures {
+		var name string
+		if err := json.Unmarshal(f["fixture"], &name); err != nil {
+			t.Fatal(err)
+		}
+		var got bytes.Buffer
+		if err := json.Compact(&got, f["reachable_grades"]); err != nil {
+			t.Fatalf("%s: reachable_grades %q: %v", name, f["reachable_grades"], err)
+		}
+		if got.String() != want[name] {
+			t.Errorf("%s: reachable_grades %s, want %s", name, got.String(), want[name])
+		}
+	}
+	if len(raw.Fixtures) != len(want) {
+		t.Errorf("%d fixtures in summary.json, want %d", len(raw.Fixtures), len(want))
+	}
+}

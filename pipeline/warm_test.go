@@ -281,24 +281,32 @@ func TestWarmRunCachePython(t *testing.T) {
 
 // TestWarmRunCacheJS pins that a JS build is warmed for any advisory with the arguments its stages
 // read the call graph with: the inventory's build dir, the acquisition's dependency cache (none
-// when it fell back to reading no dependency code), the scan's strict and the reachability stage's
-// entry override.
+// when there is no acquisition or it fell back to reading no dependency code), the scan's strict
+// and the entry override reachability hands the lane (none when the lane refuses the input).
 func TestWarmRunCacheJS(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX shell script as the stand-in plugin binary")
 	}
 	const caseID = "c1"
 	tests := []struct {
-		name           string
+		name string
+		// mode is the dependency acquisition's; empty runs none.
 		mode           DependencyCodeMode
 		inventoryFails bool
 		strict         bool
 		entrypoints    string
 		wantCache      bool
+		wantOverride   *plugin.EntryOverride
+		wantDetail     string
 	}{
-		{name: "offline", mode: DependencyCodeOffline, wantCache: true},
-		{name: "fetch, fell back", mode: DependencyCodeFetch, inventoryFails: true},
-		{name: "override, strict", mode: DependencyCodeOffline, strict: true, entrypoints: "!js:bin:tool", wantCache: true},
+		{name: "offline", mode: DependencyCodeOffline, wantCache: true, wantDetail: "JS build: callgraph=stored"},
+		{name: "fetch, fell back", mode: DependencyCodeFetch, inventoryFails: true, wantDetail: "JS build: callgraph=skipped"},
+		{name: "dependency code off", wantDetail: "JS build: callgraph=skipped"},
+		{name: "override, strict", mode: DependencyCodeOffline, strict: true, entrypoints: "!js:bin:tool", wantCache: true,
+			wantOverride: &plugin.EntryOverride{Lane: plugin.EntryLaneJS, KindOverride: plugin.KindOverride{Mode: plugin.LibraryEntrypointsAuto, Exclude: []string{"bin:tool"}}, Input: "!js:bin:tool"},
+			wantDetail:   "JS build: callgraph=stored"},
+		// The lane refuses a bare "none", so the advisory's stage fails before it reads an override.
+		{name: "entrypoints the lane refuses", mode: DependencyCodeOffline, entrypoints: "none", wantCache: true, wantDetail: "JS build: callgraph=stored"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -313,8 +321,9 @@ func TestWarmRunCacheJS(t *testing.T) {
 			seen := filepath.Join(t.TempDir(), "request.json")
 			in := filepath.Join(t.TempDir(), "in.json")
 			bin := filepath.Join(t.TempDir(), "assay-plugin-js")
-			script := fmt.Sprintf("#!/bin/sh\ncat >'%s'\nif grep -q '\"op\":\"%s\"' '%s'; then\n  cp '%s' '%s'\n  printf '%%s\\n' '{\"protocol\":\"%s\",\"warm_run_cache\":{\"steps\":[{\"kind\":\"callgraph\",\"outcome\":\"stored\"}]}}'\nelse\n  printf '%%s\\n' '%s'\nfi\n",
-				in, plugin.OpWarmRunCache, in, in, seen, plugin.ProtocolVersion, inventory)
+			// The stand-in warms as the analyzer does: a request without a dependency cache is skipped.
+			script := fmt.Sprintf("#!/bin/sh\ncat >'%s'\nif grep -q '\"op\":\"%s\"' '%s'; then\n  cp '%s' '%s'\n  outcome=skipped\n  grep -q '\"dependency_cache\"' '%s' && outcome=stored\n  printf '%%s\\n' '{\"protocol\":\"%s\",\"warm_run_cache\":{\"steps\":[{\"kind\":\"callgraph\",\"outcome\":\"'$outcome'\"}]}}'\nelse\n  printf '%%s\\n' '%s'\nfi\n",
+				in, plugin.OpWarmRunCache, in, in, seen, in, plugin.ProtocolVersion, inventory)
 			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -327,10 +336,13 @@ func TestWarmRunCacheJS(t *testing.T) {
 				t.Fatal(err)
 			}
 			acq := DependencyAcquisition{Mode: tt.mode, CacheDir: t.TempDir()}
-			opts := []AssessOption{WithPlugin(plugin.Memoize(p)), WithDependencyAcquisition(acq), WithStrict(tt.strict), WithEntrypoints(entrypoints)}
+			opts := []AssessOption{WithPlugin(plugin.Memoize(p)), WithStrict(tt.strict), WithEntrypoints(entrypoints)}
+			if tt.mode != "" {
+				opts = append(opts, WithDependencyAcquisition(acq))
+			}
 
 			got := WarmRunCache(context.Background(), store, caseID, assessment.Request{Vulnerability: assessment.VulnRef{ID: "CVE-2024-0001"}}, nil, opts...)
-			if want := (WarmOutcome{Done: true, Ran: true, Detail: "JS build: callgraph=stored"}); got != want {
+			if want := (WarmOutcome{Done: true, Ran: true, Detail: tt.wantDetail}); got != want {
 				t.Errorf("WarmRunCache = %+v, want %+v", got, want)
 			}
 			b, err := os.ReadFile(seen)
@@ -358,12 +370,8 @@ func TestWarmRunCacheJS(t *testing.T) {
 			if w.Strict != tt.strict {
 				t.Errorf("warm strict %v, want %v", w.Strict, tt.strict)
 			}
-			stage := reachabilityIngress{plugin: p, entrypoints: entrypoints}
-			if want := stage.entryOverrideFor(); !reflect.DeepEqual(w.EntryOverride, want) {
-				t.Errorf("warm entry override %+v, the reachability stage's %+v", w.EntryOverride, want)
-			}
-			if (w.EntryOverride != nil) != (tt.entrypoints != "") {
-				t.Errorf("warm entry override %+v for entrypoints %q", w.EntryOverride, tt.entrypoints)
+			if !reflect.DeepEqual(w.EntryOverride, tt.wantOverride) {
+				t.Errorf("warm entry override %+v, want %+v", w.EntryOverride, tt.wantOverride)
 			}
 		})
 	}

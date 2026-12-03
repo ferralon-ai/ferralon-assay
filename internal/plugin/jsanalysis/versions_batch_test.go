@@ -21,14 +21,19 @@ const batchLock = `{
     "node_modules/cookie": { "version": "0.7.1" },
     "node_modules/express/node_modules/cookie": { "version": "0.5.0" },
     "node_modules/@acme/widget": { "version": "2.0.0" },
+    "node_modules/JSONStream": { "version": "1.3.5" },
     "node_modules/left-pad": { "version": "1.3.0" },
     "node_modules/left-pad/node_modules/left-pad": { "version": "1.3.0" }
   }
 }`
 
-// batchCoordinates covers found, multi-version, same-version-twice, scoped, differently-cased, not
-// found and empty coordinates.
-var batchCoordinates = []string{"express", "cookie", "left-pad", "@acme/widget", "@ACME/Widget", "missing", ""}
+// batchCoordinates covers found, multi-version, same-version-twice, scoped, differently-cased, an
+// upper-case lockfile name requested in both cases, percent-encoded scoped, PURL-shaped, not found
+// and empty coordinates.
+var batchCoordinates = []string{
+	"express", "EXPRESS", "cookie", "left-pad", "@acme/widget", "@ACME/Widget", "%40acme%2Fwidget",
+	"pkg:npm/%40acme/widget@2.0.0", "JSONStream", "jsonstream", "missing", "",
+}
 
 // The batch answers, for every coordinate, the Found and Match the per-coordinate op gives, over
 // trees that read cleanly and trees that do not. A divergence is a coordinate whose work-set

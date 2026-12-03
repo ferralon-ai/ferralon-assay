@@ -752,7 +752,8 @@ later `cve-watch` run assesses it again. A pass that retries it does so after th
 it assesses; a baseline, after the rest of the advisory's band. The matching stages every advisory
 runs first are not under it, and each sibling major-version instance gets a limit of its own. In a Go build, the analysis every
 Go advisory reads first is prepared once for the scanned build, under `scan-timeout`, alongside the
-advisories, and time an advisory spends waiting on it is not counted against its limit; shared work it
+advisories, and while it runs, time an advisory spends waiting on another process's compute of a shared
+analysis result is not counted against its limit; shared work it
 does not prepare (what an advisory's own findings call for, another build directory, a sibling
 instance, or a preparation that was skipped or failed) is done under the limit of the advisory that
 needs it. *Source:* `README.md`, `action.yml`. *See also:*

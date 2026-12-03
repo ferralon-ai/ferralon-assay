@@ -288,8 +288,8 @@ the analysis stages of each package instance an advisory is assessed on: the mat
 advisory runs first are not under it, and each sibling major-version instance is assessed under a
 limit of its own. In a Go build, the analysis every Go advisory reads first (the govulncheck run, the
 reconciled call graph and the symbol index) is prepared once for the scanned build, under
-`scan-timeout`, alongside the advisories; time an advisory spends waiting on that preparation is
-not counted against its limit. Shared work it does not prepare (the call graphs and left-out engine
+`scan-timeout`, alongside the advisories; while it runs, time an advisory spends waiting on another
+process's compute of a shared analysis result is not counted against its limit. Shared work it does not prepare (the call graphs and left-out engine
 an advisory's own findings call for, another build directory, a sibling instance, or a preparation
 that was skipped or failed) is done under the limit of the advisory that needs it.
 

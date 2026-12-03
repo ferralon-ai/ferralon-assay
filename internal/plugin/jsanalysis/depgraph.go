@@ -629,6 +629,10 @@ func callGraphWithClosure(ctx context.Context, buildDir string, store artifactca
 // clear needs no path and no limit, so every clear of the result is one of the gate build's, which
 // never saw the copies; an added edge can only add a path.
 func callGraphWithOverride(ctx context.Context, buildDir string, store artifactcache.Store, budget time.Duration, override *plugin.EntryOverride, strict bool) (plugin.CallGraphResult, map[plugin.CallEdge]provenance, *loadClosure, error) {
+	prog, err := loadProgram(buildDir)
+	if err != nil {
+		return plugin.CallGraphResult{}, nil, nil, err
+	}
 	layout := buildDepLayout(ctx, buildDir)
 	bctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -649,11 +653,14 @@ func callGraphWithOverride(ctx context.Context, buildDir string, store artifactc
 		}
 	}
 
-	gate, lc, whole, err := buildWithDeps(ctx, bctx, buildDir, layout, entries, parsed, override, strict, false)
+	gate, lc, whole, err := buildWithDeps(ctx, bctx, buildDir, prog, layout, entries, parsed, override, strict, false)
 	if err != nil || !whole || len(copies) == 0 {
 		return gate.res, gate.prov, lc, err
 	}
-	read, _, whole, err := buildWithDeps(ctx, bctx, buildDir, layout, entries, parsed, override, strict, true)
+	if prog, err = loadProgram(buildDir); err != nil {
+		return plugin.CallGraphResult{}, nil, nil, err
+	}
+	read, _, whole, err := buildWithDeps(ctx, bctx, buildDir, prog, layout, entries, parsed, override, strict, true)
 	if err != nil {
 		return plugin.CallGraphResult{}, nil, nil, err
 	}
@@ -698,14 +705,11 @@ func installedCopyAnnotation(copies []string) plugin.Annotation {
 	}
 }
 
-// buildWithDeps builds the graph and load closure over the dependency reads parsed. readCopies
-// admits the installed copies of entries with no integrity; otherwise each is unread. whole is
-// false when the build ran out of budget and returned its partial fallback.
-func buildWithDeps(ctx, bctx context.Context, buildDir string, layout *depLayout, entries []*depEntry, parsed []depParse, override *plugin.EntryOverride, strict, readCopies bool) (builtGraph, *loadClosure, bool, error) {
-	prog, err := loadProgram(buildDir)
-	if err != nil {
-		return builtGraph{}, nil, false, err
-	}
+// buildWithDeps builds the graph and load closure over the first-party program prog, which it
+// consumes, and the dependency reads parsed. readCopies admits the installed copies of entries
+// with no integrity; otherwise each is unread. whole is false when the build ran out of budget
+// and returned its partial fallback.
+func buildWithDeps(ctx, bctx context.Context, buildDir string, prog *program, layout *depLayout, entries []*depEntry, parsed []depParse, override *plugin.EntryOverride, strict, readCopies bool) (builtGraph, *loadClosure, bool, error) {
 	g := buildGraph(prog)
 	baseFlags := g.flags
 	baseRoots := make([]string, 0, len(g.roots))

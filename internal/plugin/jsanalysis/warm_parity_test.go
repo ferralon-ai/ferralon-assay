@@ -45,7 +45,7 @@ func warmScans(t *testing.T) []warmScan {
 		t.Fatal(err)
 	}
 	o := overrides[plugin.EntryLaneJS]
-	return []warmScan{{name: "plain"}, {name: "strict", strict: true}, {name: "override, strict", strict: true, override: &o}}
+	return []warmScan{{name: "plain"}, {name: "strict", strict: true}, {name: "override, strict", strict: true, override: &o}, {name: "override, not strict", override: &o}}
 }
 
 // run runs a's ops in the order a scan does: symbol mapping, then reachability's shared call graph,
@@ -92,7 +92,7 @@ func countComputes(t *testing.T) map[string]int {
 }
 
 // TestWarmRunCacheKeyParity pins that the warm stores each call graph under the key every
-// advisory's ops read it by, for each combination of the scan-wide settings: after a warm, no
+// advisory's ops read it by, for each combination of strict and the entry override: after a warm, no
 // advisory computes or stores a call graph, whatever its per-advisory request fields hold, and a
 // cold run of the same advisories stores exactly the graphs the warm does.
 func TestWarmRunCacheKeyParity(t *testing.T) {

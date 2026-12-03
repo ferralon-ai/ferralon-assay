@@ -97,7 +97,7 @@ func callGraphEntries(t *testing.T, dir string) map[string]os.FileInfo {
 // TestWarmRunCacheKeyParityOverTheWire pins, over the protocol the host speaks and with the run
 // cache reaching the analyzer the way the host passes it, that every advisory op after a warm finds
 // the warm's call graphs: none is replaced and none is added, whatever the advisory's own request
-// fields hold, for each combination of the scan-wide settings.
+// fields hold, for each combination of strict and the entry override.
 func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"package.json":      `{"name":"app","version":"1.0.0","dependencies":{"qs":"6.7.0"}}`,
@@ -119,6 +119,7 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 		{"plain", false, nil, 1},
 		{"strict", true, nil, 2},
 		{"override, strict", true, &override, 3},
+		{"override, not strict", false, &override, 2},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
 			advisories := func() {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/ferralon-ai/ferralon-assay/assessment"
 	"github.com/ferralon-ai/ferralon-assay/internal/brand"
+	"github.com/ferralon-ai/ferralon-assay/pipeline"
 	"github.com/ferralon-ai/ferralon-assay/report"
 )
 
@@ -151,10 +152,11 @@ func hitLimit(capped context.Context) bool {
 }
 
 // cappedFinding is the row for an advisory whose analysis ran past the per-advisory time limit.
-// Like cutShortFinding it carries no Package and no Basis: nothing it resolved is kept.
-func cappedFinding(adv assessment.VulnRef, limit time.Duration) report.AdvisoryFinding {
+// Like cutShortFinding it carries no Package and no Basis: nothing it resolved is kept, but it does
+// carry the advisory's aliases from src.
+func cappedFinding(adv assessment.VulnRef, src pipeline.AdvisorySource, limit time.Duration) report.AdvisoryFinding {
 	return report.AdvisoryFinding{
-		Advisory:           report.Advisory{ID: adv.ID, Source: adv.Source},
+		Advisory:           unassessedAdvisory(adv, src),
 		Verdict:            report.VerdictUndetermined,
 		UndeterminedReason: report.ReasonAdvisoryTimeLimit,
 		Evidence:           report.EvidenceSummary{Detail: fmt.Sprintf("the analysis ran past the %s per-advisory time limit and was stopped", limit)},

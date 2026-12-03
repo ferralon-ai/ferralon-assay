@@ -882,7 +882,7 @@ func completedSiblingBaseline(t *testing.T, failed, siblingFirst bool) *memStore
 	if failed {
 		ref := assessment.VulnRef{ID: "GO-S-1", Source: "corpus"}
 		err := errors.New("boom")
-		rows[sib] = assessFailureFinding(ref, err)
+		rows[sib] = assessFailureFinding(ref, nil, err)
 		store.state.Report.Partiality = append(store.state.Report.Partiality, assessFailureNote(ref, err))
 	}
 	if (sib == 0) != siblingFirst {
@@ -929,7 +929,7 @@ func TestCVEWatch_RetryReplacesParentFailureRow(t *testing.T) {
 		t.Run(lane, func(t *testing.T) {
 			store := completedSiblingBaseline(t, false, false)
 			ref := assessment.VulnRef{ID: "GO-S-1", Source: "corpus"}
-			store.state.Report.Advisories = []report.AdvisoryFinding{assessFailureFinding(ref, errors.New("boom"))}
+			store.state.Report.Advisories = []report.AdvisoryFinding{assessFailureFinding(ref, nil, errors.New("boom"))}
 			res := retryStored(t, store, lane, refutingGoPlugin{inventory: plugin.Complete()}, context.Background())
 			rows := rowsByID(res.Report)["GO-S-1"]
 			if len(rows) != 1 || rows[0].UndeterminedReason == report.ReasonAnalysisDidNotRun {
@@ -1070,12 +1070,12 @@ func TestCVEWatch_RetryRowMatrix(t *testing.T) {
 	stored := map[string]report.AdvisoryFinding{
 		"completed": parent,
 		"cut":       cutShortFinding(ref, nil),
-		"failure":   assessFailureFinding(ref, errors.New("boom")),
+		"failure":   assessFailureFinding(ref, nil, errors.New("boom")),
 	}
 	siblingRows := map[string]report.AdvisoryFinding{
 		"completed": sibling,
 		"cut":       cutShortFinding(ref, nil),
-		"failure":   assessFailureFinding(ref, errors.New("boom")),
+		"failure":   assessFailureFinding(ref, nil, errors.New("boom")),
 	}
 	kinds := func(rows ...report.AdvisoryFinding) []string {
 		var out []string
@@ -1223,7 +1223,7 @@ func TestCVEWatch_RetryOfStoredParentFailureLeavesNoFailureRow(t *testing.T) {
 			rows := store.state.Report.Advisories
 			for i, f := range rows {
 				if f.Package != nil && f.Package.Name != "example.com/lib/v2" {
-					rows[i] = assessFailureFinding(ref, errors.New("boom"))
+					rows[i] = assessFailureFinding(ref, nil, errors.New("boom"))
 				}
 			}
 			res := retryStored(t, store, "not fetched", refutingGoPlugin{inventory: plugin.Complete()}, context.Background())

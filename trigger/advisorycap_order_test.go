@@ -17,7 +17,7 @@ import (
 // capped row maps to scan_cut_short in either row order, and a verdict row maps to nothing.
 func TestNoVerdictReasons(t *testing.T) {
 	adv := cutShortCorpus[0]
-	cut, capped := cutShortFinding(adv, nil), cappedFinding(adv, testAdvisoryLimit)
+	cut, capped := cutShortFinding(adv, nil), cappedFinding(adv, nil, testAdvisoryLimit)
 	key := adv.ID + "\x00" + adv.Source
 	for _, rows := range [][]report.AdvisoryFinding{{cut, capped}, {capped, cut}} {
 		if got := noVerdictReasons(rows)[key]; got != report.ReasonScanCutShort {
@@ -26,7 +26,7 @@ func TestNoVerdictReasons(t *testing.T) {
 	}
 	other := cutShortCorpus[1]
 	rows := []report.AdvisoryFinding{
-		cappedFinding(other, testAdvisoryLimit),
+		cappedFinding(other, nil, testAdvisoryLimit),
 		{Advisory: report.Advisory{ID: cutShortCorpus[2].ID, Source: cutShortCorpus[2].Source}, Verdict: report.VerdictUndetermined, UndeterminedReason: "reachability_undetermined"},
 	}
 	got := noVerdictReasons(rows)
@@ -40,10 +40,10 @@ func TestNoVerdictReasons(t *testing.T) {
 func TestCappedLast(t *testing.T) {
 	advs := passAdvisories("GO-T-1", "GO-T-2", "GO-T-3", "GO-T-4", "GO-T-5")
 	rows := []report.AdvisoryFinding{
-		cappedFinding(advs[0], testAdvisoryLimit),
-		cappedFinding(advs[2], testAdvisoryLimit),
-		cappedFinding(advs[3], testAdvisoryLimit), cutShortFinding(advs[3], nil),
-		cappedFinding(assessment.VulnRef{ID: "GO-T-5", Source: "other"}, testAdvisoryLimit),
+		cappedFinding(advs[0], nil, testAdvisoryLimit),
+		cappedFinding(advs[2], nil, testAdvisoryLimit),
+		cappedFinding(advs[3], nil, testAdvisoryLimit), cutShortFinding(advs[3], nil),
+		cappedFinding(assessment.VulnRef{ID: "GO-T-5", Source: "other"}, nil, testAdvisoryLimit),
 	}
 	got := idsOf(cappedLast(advs, rows))
 	if want := []string{"GO-T-2", "GO-T-4", "GO-T-5", "GO-T-1", "GO-T-3"}; !slices.Equal(got, want) {
@@ -59,8 +59,8 @@ func TestCappedLast(t *testing.T) {
 func TestWithCarried_CutBeatsCapped(t *testing.T) {
 	adv := cutShortCorpus[0]
 	for _, rows := range [][]report.AdvisoryFinding{
-		{cutShortFinding(adv, nil), cappedFinding(adv, testAdvisoryLimit)},
-		{cappedFinding(adv, testAdvisoryLimit), cutShortFinding(adv, nil)},
+		{cutShortFinding(adv, nil), cappedFinding(adv, nil, testAdvisoryLimit)},
+		{cappedFinding(adv, nil, testAdvisoryLimit), cutShortFinding(adv, nil)},
 	} {
 		got := withCarried(scheduleFor(cutShortCorpus[:1], nil), &report.Report{Advisories: rows})
 		if !got[0].carried || got[0].capped {

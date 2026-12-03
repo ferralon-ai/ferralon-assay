@@ -410,7 +410,7 @@ func storedCutAndCapped(cut, capped []assessment.VulnRef) *memStore {
 	store := storedCorpus(nil, cut)
 	rep := store.state.Report
 	for _, adv := range capped {
-		rep.Advisories = append(rep.Advisories, cappedFinding(adv, testAdvisoryLimit))
+		rep.Advisories = append(rep.Advisories, cappedFinding(adv, nil, testAdvisoryLimit))
 	}
 	rep.Partiality = append(rep.Partiality, cappedNote(testAdvisoryLimit))
 	return store

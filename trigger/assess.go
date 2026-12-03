@@ -71,11 +71,11 @@ func siblingInstanceFindings(analysis context.Context, areq assessment.Request, 
 			continue
 		}
 		if limit, ok := cappedBy(err); ok {
-			findings = append(findings, cappedFinding(areq.Vulnerability, limit))
+			findings = append(findings, cappedFinding(areq.Vulnerability, pipeline.AdvisorySourceOf(opts...), limit))
 			continue
 		}
 		if err != nil {
-			findings = append(findings, assessFailureFinding(areq.Vulnerability, err))
+			findings = append(findings, assessFailureFinding(areq.Vulnerability, pipeline.AdvisorySourceOf(opts...), err))
 			notes = append(notes, assessFailureNote(areq.Vulnerability, err))
 			continue
 		}
@@ -1988,10 +1988,10 @@ func assessFailureNote(adv assessment.VulnRef, err error) report.PartialityNote 
 // no verdict where it should see that none was established.
 //
 // The row carries no Package: the failed assessment resolved none, and pairing the advisory
-// with a guessed coordinate would be a fabricated fact.
-func assessFailureFinding(adv assessment.VulnRef, err error) report.AdvisoryFinding {
+// with a guessed coordinate would be a fabricated fact. It does carry the advisory's aliases from src.
+func assessFailureFinding(adv assessment.VulnRef, src pipeline.AdvisorySource, err error) report.AdvisoryFinding {
 	return report.AdvisoryFinding{
-		Advisory:           report.Advisory{ID: adv.ID, Source: adv.Source},
+		Advisory:           unassessedAdvisory(adv, src),
 		Verdict:            report.VerdictUndetermined,
 		UndeterminedReason: report.ReasonAnalysisDidNotRun,
 		Evidence: report.EvidenceSummary{

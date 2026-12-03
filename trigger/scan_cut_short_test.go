@@ -349,19 +349,26 @@ func fastPathOverCorpus(t *testing.T, store *memStore, advisories []assessment.V
 // It fails when rep has no cut row or none of them has an alias to carry, so it cannot pass vacuously.
 func checkCutShortAliases(t *testing.T, rep *report.Report, src pipeline.AdvisorySource) {
 	t.Helper()
+	checkReasonAliases(t, rep, src, report.ReasonScanCutShort)
+}
+
+// checkReasonAliases checks that every row undetermined for reason carries the aliases src holds
+// for its advisory, and that at least one such row has an alias to carry.
+func checkReasonAliases(t *testing.T, rep *report.Report, src pipeline.AdvisorySource, reason string) {
+	t.Helper()
 	carried := 0
 	for _, f := range rep.Advisories {
-		if f.UndeterminedReason != report.ReasonScanCutShort {
+		if f.UndeterminedReason != reason {
 			continue
 		}
 		facts, _ := src.Lookup(f.Advisory.ID)
 		if !slices.Equal(f.Advisory.Aliases, facts.Aliases) {
-			t.Errorf("%s cut-short aliases = %q, want %q", f.Advisory.ID, f.Advisory.Aliases, facts.Aliases)
+			t.Errorf("%s %s aliases = %q, want %q", f.Advisory.ID, reason, f.Advisory.Aliases, facts.Aliases)
 		}
 		carried += len(facts.Aliases)
 	}
 	if carried == 0 {
-		t.Errorf("no scan_cut_short row has an alias to carry: the check is vacuous")
+		t.Errorf("no %s row has an alias to carry: the check is vacuous", reason)
 	}
 }
 

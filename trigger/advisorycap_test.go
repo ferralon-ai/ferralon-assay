@@ -163,6 +163,9 @@ func TestBaseline_AdvisoryTimeLimit(t *testing.T) {
 					}
 				}
 			}
+			if tc.capped {
+				checkReasonAliases(t, rep, clonedSource{}, report.ReasonAdvisoryTimeLimit)
+			}
 			if tc.capped && !slices.Contains(calls.order(), "GO-T-3") {
 				t.Errorf("assessed %v; the scan stopped at the capped advisory", calls.order())
 			}
@@ -199,7 +202,7 @@ func storedCapped(assessed, capped []assessment.VulnRef) *memStore {
 		b.NotExploitable(report.Advisory{ID: adv.ID, Source: adv.Source}, &pkg, "vulnerable_symbol_absent", baselineDetail)
 	}
 	for _, adv := range capped {
-		b.AddFinding(cappedFinding(adv, testAdvisoryLimit))
+		b.AddFinding(cappedFinding(adv, nil, testAdvisoryLimit))
 	}
 	b.AddPartiality(cappedNote(testAdvisoryLimit))
 	baseline := b.WithProvenance(report.Provenance{CommitSHA: "base-sha", AdvisoryCursor: wiringAdvisory.ID}).Build()
@@ -249,6 +252,9 @@ func TestCVEWatch_RetriesCappedRows(t *testing.T) {
 			}
 			if n := len(notesWithReason(res.Report, report.ReasonAdvisoryTimeLimit)); (n == 1) != tc.capped || n > 1 {
 				t.Errorf("%d advisory_time_limit notes, want one: %v", n, tc.capped)
+			}
+			if tc.capped {
+				checkReasonAliases(t, res.Report, clonedSource{}, report.ReasonAdvisoryTimeLimit)
 			}
 			if want := "GO-2021-0113,GO-T-3"; res.Cursor != want {
 				t.Errorf("cursor = %q, want %q", res.Cursor, want)
@@ -326,6 +332,7 @@ func TestBaseline_AdvisoryTimeLimitCapsSiblingInstance(t *testing.T) {
 				t.Fatalf("rows for GO-S-1 = %+v, want the primary's finished row and one %s sibling", rows, tc.reason)
 			}
 			capped := tc.reason == report.ReasonAdvisoryTimeLimit
+			checkReasonAliases(t, rep, siblingSource{}, tc.reason)
 			if n := len(notesWithReason(rep, report.ReasonAdvisoryTimeLimit)); (n == 1) != capped || n > 1 {
 				t.Errorf("%d advisory_time_limit notes, want one: %v", n, capped)
 			}

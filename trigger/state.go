@@ -341,11 +341,11 @@ func assessUnrowed(ctx context.Context, req PRInheritRequest, baseline *report.R
 			continue
 		}
 		if limit, ok := cappedBy(err); ok {
-			findings = append(findings, cappedFinding(adv, limit))
+			findings = append(findings, cappedFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...), limit))
 			continue
 		}
 		if err != nil {
-			findings = append(findings, assessFailureFinding(adv, err))
+			findings = append(findings, assessFailureFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...), err))
 			notes = append(notes, assessFailureNote(adv, err))
 			continue
 		}
@@ -418,7 +418,7 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 			continue
 		}
 		if limit, ok := cappedBy(err); ok {
-			reFindings[adv.ID+"\x00"+adv.Source] = cappedFinding(adv, limit)
+			reFindings[adv.ID+"\x00"+adv.Source] = cappedFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...), limit)
 			freshIDs[adv.ID] = struct{}{}
 			continue
 		}
@@ -426,7 +426,7 @@ func reanalyzeSlice(ctx context.Context, baseline *report.Report, req PRInheritR
 			// A failed re-run replaces the baseline's row whatever package that row is on: the
 			// head may select a different package, and the failure resolved none.
 			notes = append(notes, assessFailureNote(adv, err))
-			reFindings[adv.ID+"\x00"+adv.Source] = assessFailureFinding(adv, err)
+			reFindings[adv.ID+"\x00"+adv.Source] = assessFailureFinding(adv, pipeline.AdvisorySourceOf(req.AssessOptions...), err)
 			freshIDs[adv.ID] = struct{}{}
 			continue
 		}
@@ -865,14 +865,14 @@ func earnestRun(ctx context.Context, state *statestore.State, req CVEWatchReques
 			return
 		}
 		if limit, ok := cappedBy(err); ok {
-			reFindings[key] = cappedFinding(ref, limit)
+			reFindings[key] = cappedFinding(ref, pipeline.AdvisorySourceOf(req.AssessOptions...), limit)
 			freshIDs[ref.ID] = struct{}{}
 			undetermined[ref.ID] = true
 			return
 		}
 		if err != nil {
 			notes = append(notes, assessFailureNote(ref, err))
-			reFindings[key] = assessFailureFinding(ref, err)
+			reFindings[key] = assessFailureFinding(ref, pipeline.AdvisorySourceOf(req.AssessOptions...), err)
 			freshIDs[ref.ID] = struct{}{}
 			undetermined[ref.ID] = true
 			return

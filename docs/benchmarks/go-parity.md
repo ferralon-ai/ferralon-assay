@@ -1,6 +1,6 @@
 # Go parity benchmark: Assay vs govulncheck
 
-This benchmark compares Assay's Go verdicts with govulncheck's on four open-source repositories. It asks one question. Of the advisories govulncheck marks `not_affected`, how many does Assay clear, and why does Assay leave each of the others uncleared? It also checks that Assay never clears an advisory that govulncheck finds reachable at the symbol level.
+This benchmark compares Assay's Go verdicts with govulncheck's on four open-source repositories. It asks one question. Of the advisories govulncheck marks `not_affected`, how many does Assay clear, and why does Assay leave each of the others uncleared? Its scoring also checks that Assay never clears an advisory that govulncheck finds reachable at the symbol level. In the run below, Assay reached none of those advisories, so that check is not exercised (see Results).
 
 Every input below is pinned. The `not_affected` denominators and the symbol-reachable sets come from the pinned inputs and reproduce exactly. Which advisories Assay reaches before its scan time limit depends on how fast the runner is, so the cleared and cut-short counts vary between runs and between runners.
 
@@ -103,6 +103,7 @@ Run both tools on each repository, one after another. For each one, set `NAME`, 
 REPO=/work/repos/$NAME OUT=/out/$NAME
 git clone -q --filter=blob:none https://github.com/$OWNER_REPO.git $REPO
 git -C $REPO checkout -q --detach $COMMIT
+unset GOFLAGS
 export GOTOOLCHAIN=local PATH=/usr/local/$TOOLCHAIN/bin:$BIN:$PATH
 (cd $REPO && go mod download)
 BIN_DIR=$BIN TARGET_DIR=$REPO OUT_DIR=$OUT/assay POLICY=full SUBJECT_REPO=$OWNER_REPO REVISION= \
@@ -145,7 +146,9 @@ govulncheck -db file://$DB -format json    ./... > $OUT/govulncheck.json
 | kubeedge | 3m05s | 322 | 294ms | 1.58s | CVE-2023-44487 3m45s, GHSA-pmqp-h87c-mr78 3m05s |
 | netbird | 3m07s | 366 | 193ms | 1.08s | GHSA-c5q2-7r4c-mv6g 5m01s, CVE-2023-44487 4m27s, CVE-2026-34040 3m37s |
 
-Three of those advisories hit the 5m per-advisory cap: alist's CVE-2026-111497 and CVE-2026-41176, and netbird's GHSA-c5q2-7r4c-mv6g (GO-2024-2631 above). These times were measured under Rosetta translation, and the host's swap was 41.4 of 43 GiB in use when the run started. A faster runner would reach more advisories before the limit. This run measures only the default limit, and it says nothing about how many rows a longer limit would clear.
+The run-cache warm overlaps the advisory passes, so these times do not add up to the window.
+
+Three of those advisories hit the 5m per-advisory cap: alist's CVE-2026-111497 and CVE-2026-41176, and netbird's GHSA-c5q2-7r4c-mv6g (GO-2024-2631 above). These times were measured under Rosetta translation, and the host's swap was 40.4 of 42 GiB in use when the run started. A faster runner is likely to reach more advisories before the limit, though an advisory that runs to the cap costs 5m on any runner. This run measures only the default limit, and it says nothing about how many rows a longer limit would clear.
 
 **Casdoor does not count as a measurement.** govulncheck's JSON run on casdoor was killed when the runner VM ran out of memory. The VM's kernel log shows `Out of memory: Killed process … (govulncheck)`. Without that output there is no symbol-reachable set to check Assay's clears against. Assay's scan failed in a different way. It exited 0, but it reached the time limit during disqualification discovery, before it assessed any advisory, so all 435 rows are cut short. Its log shows the reachability subprocess for CVE-2023-44487 killed during that phase. The kernel log records no out-of-memory kill for it; the only one is govulncheck's.
 

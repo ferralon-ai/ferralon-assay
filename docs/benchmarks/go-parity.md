@@ -1,6 +1,6 @@
 # Go parity benchmark: Assay vs govulncheck
 
-This benchmark compares Assay's Go verdicts with govulncheck's on four open-source repositories. It asks one question. Of the advisories govulncheck marks `not_affected`, how many does Assay clear, and why does Assay leave each of the others uncleared? Its scoring also checks that Assay never clears an advisory that govulncheck finds reachable at the symbol level. In the run below, Assay reached none of those advisories, so that check is not exercised (see Results).
+This benchmark compares Assay's Go verdicts with govulncheck's on four open-source repositories. It asks one question. Of the advisories govulncheck marks `not_affected`, how many does Assay clear, and why does Assay leave each of the others uncleared? Its scoring also checks that Assay never clears an advisory that govulncheck finds reachable at the symbol level. In the run below, Assay assessed none of those advisories, so that check is not exercised (see Results).
 
 Every input below is pinned. The `not_affected` denominators and the symbol-reachable sets come from the pinned inputs and reproduce exactly. Which advisories Assay reaches before its scan time limit depends on how fast the runner is, so the cleared and cut-short counts vary between runs and between runners.
 
@@ -146,7 +146,7 @@ govulncheck -db file://$DB -format json    ./... > $OUT/govulncheck.json
 | kubeedge | 3m05s | 322 | 294ms | 1.58s | CVE-2023-44487 3m45s, GHSA-pmqp-h87c-mr78 3m05s |
 | netbird | 3m07s | 366 | 193ms | 1.08s | GHSA-c5q2-7r4c-mv6g 5m01s, CVE-2023-44487 4m27s, CVE-2026-34040 3m37s |
 
-The run-cache warm overlaps the advisory passes, so these times do not add up to the window.
+The run-cache warm overlaps the advisory passes, so these times do not add up to the window. An advisory's time can exceed the 5m cap because the cap does not count time spent, during the warm, waiting on a shared run-cache entry another process is computing.
 
 Three of those advisories hit the 5m per-advisory cap: alist's CVE-2026-111497 and CVE-2026-41176, and netbird's GHSA-c5q2-7r4c-mv6g (GO-2024-2631 above). These times were measured under Rosetta translation, and the host's swap was 40.4 of 42 GiB in use when the run started. A faster runner is likely to reach more advisories before the limit, though an advisory that runs to the cap costs 5m on any runner. This run measures only the default limit, and it says nothing about how many rows a longer limit would clear.
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ferralon-ai/ferralon-assay/pipeline"
 	"github.com/ferralon-ai/ferralon-assay/plugin"
 	"github.com/ferralon-ai/ferralon-assay/projection"
 	"github.com/ferralon-ai/ferralon-assay/report"
@@ -150,6 +151,110 @@ func TestInstalledCopyNeverClears(t *testing.T) {
 			}
 			if got := strings.Contains(s.StatusNotes, "read from the installed copy"); got != tc.disclosed {
 				t.Errorf("OpenVEX statement discloses the assumption = %v, want %v; statement %+v", got, tc.disclosed, s)
+			}
+		})
+	}
+}
+
+// copyAdvisoryID names an advisory on z 1.0.0 that lists its affected packages, so a row can
+// ground on z not being loaded (package_not_loaded).
+const copyAdvisoryID = "FERRALON-TEST-COPY-0001"
+
+type copyAdvisorySource struct{}
+
+func (copyAdvisorySource) Lookup(id string) (pipeline.AdvisoryFacts, bool) {
+	if id != copyAdvisoryID {
+		return pipeline.AdvisoryFacts{}, false
+	}
+	return pipeline.AdvisoryFacts{
+		Coordinate:       "z",
+		UpperExclusive:   "2.0.0",
+		FixedVersion:     "2.0.0",
+		VersionScheme:    "npm",
+		PURL:             "pkg:npm/z",
+		Summary:          "flaw in z fixed in 2.0.0",
+		AffectedPackages: []pipeline.AffectedPackage{{Coordinate: "z", PURL: "pkg:npm/z", VersionScheme: "npm", UpperExclusive: "2.0.0", FixedVersion: "2.0.0"}},
+		Provenance:       pipeline.Provenance{TrustTier: pipeline.TrustFirstParty},
+	}, true
+}
+
+// TestInstalledCopyNeverClearsListedPackage: z 1.0.0 is pinned, in range, and loaded by nothing,
+// under an advisory that lists its affected packages. Read as pinned, y's code lets the row clear
+// on z not being loaded. Read from y's installed copy, because y's lock entry records no
+// integrity, it must not: neither when y declares z and its copy never loads it, nor when the
+// first-party code only loads y, so that every edge of the graph comes from the copy.
+func TestInstalledCopyNeverClearsListedPackage(t *testing.T) {
+	z := packTarball(t, [][2]string{
+		{"package.json", `{"name":"z","version":"1.0.0","main":"index.js"}`},
+		{"index.js", "module.exports = function z(s) { return s; };\n"},
+	})
+	yIndex := "function helper(s) { return s; }\nfunction run(s) { return helper(s); }\nrun('x');\nexports.run = run;\n"
+
+	for _, tc := range []struct {
+		name    string
+		pinned  bool   // y's lock entry records its integrity; otherwise y is read from its copy
+		yDeps   string // y's lock dependencies
+		index   string
+		verdict report.Verdict
+		status  string
+	}{
+		{name: "pinned_control", pinned: true, index: "require('y');\n", verdict: report.VerdictNotExploitable, status: "not_affected"},
+		{name: "copy_declares_z", yDeps: `,"dependencies":{"z":"1.0.0"}`, index: "const y = require('y');\nfunction main() { return y.run(process.argv[2]); }\nmain();\n", verdict: report.VerdictUndetermined, status: "under_investigation"},
+		{name: "copy_edges_only", index: "require('y');\n", verdict: report.VerdictUndetermined, status: "under_investigation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := t.TempDir()
+			zSRI := seedCache(t, cache, z)
+			yManifest := `{"name":"y","version":"1.0.0","main":"index.js"}`
+			yEntry := `{"version":"1.0.0","resolved":"https://registry.npmjs.org/y/-/y-1.0.0.tgz"` + tc.yDeps + `}`
+			if tc.pinned {
+				ySRI := seedCache(t, cache, packTarball(t, [][2]string{{"package.json", yManifest}, {"index.js", yIndex}}))
+				yEntry = `{"version":"1.0.0","resolved":"https://registry.npmjs.org/y/-/y-1.0.0.tgz","integrity":"` + ySRI + `"` + tc.yDeps + `}`
+			}
+			files := map[string]string{
+				"package.json": `{"name":"app","version":"1.0.0","dependencies":{"y":"1.0.0"}}`,
+				"package-lock.json": `{"name":"app","version":"1.0.0","lockfileVersion":3,"requires":true,"packages":{` +
+					`"":{"name":"app","version":"1.0.0","dependencies":{"y":"1.0.0"}},` +
+					`"node_modules/y":` + yEntry + `,` +
+					`"node_modules/z":{"version":"1.0.0","resolved":"https://registry.npmjs.org/z/-/z-1.0.0.tgz","integrity":"` + zSRI + `"}}}`,
+				"index.js":                    tc.index,
+				"node_modules/y/package.json": yManifest,
+				"node_modules/y/index.js":     yIndex,
+			}
+			dir := t.TempDir()
+			for name, body := range files {
+				p := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			rep, _, _ := scanJSAdvisory(t, dir, "offline", cache, "", copyAdvisoryID, pipeline.WithAdvisorySource(copyAdvisorySource{}))
+			i := slices.IndexFunc(rep.Advisories, func(f report.AdvisoryFinding) bool { return f.Advisory.ID == copyAdvisoryID })
+			if i < 0 {
+				t.Fatalf("no %s row; advisories %+v", copyAdvisoryID, rep.Advisories)
+			}
+			f := rep.Advisories[i]
+			if f.Verdict != tc.verdict {
+				t.Fatalf("verdict = %s (%s), want %s; finding %+v", f.Verdict, f.UndeterminedReason, tc.verdict, f)
+			}
+			copied := slices.ContainsFunc(f.Annotations, func(a plugin.Annotation) bool { return a.Reason == plugin.AnnotationInstalledCopyUnpinned })
+			if copied == tc.pinned {
+				t.Errorf("installed-copy assumption on the row = %v, want %v; annotations %+v", copied, !tc.pinned, f.Annotations)
+			}
+			doc, err := projection.ProjectReportVEX(*rep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j := slices.IndexFunc(doc.Statements, func(s projection.VEXStatement) bool { return s.Vulnerability.ID == copyAdvisoryID })
+			if j < 0 {
+				t.Fatalf("no OpenVEX statement for %s", copyAdvisoryID)
+			}
+			if s := doc.Statements[j]; s.Status != tc.status {
+				t.Errorf("OpenVEX status = %s, want %s; statement %+v", s.Status, tc.status, s)
 			}
 		})
 	}

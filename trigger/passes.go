@@ -261,7 +261,8 @@ func (p *advisoryPasses) settledStore(i int) (artifact.Store, string) {
 // Every other advisory the scan stopped before finishing is stopped.
 //
 // The analysis runs under the per-advisory time limit analysis carries (WithAdvisoryTimeLimit),
-// less the time it spends waiting on the scan's warm (withAdvisoryTimeLimitDuringWarm). An
+// less the time it spends, while the scan's warm runs, waiting on another process's compute of a
+// shared run-cache entry (withAdvisoryTimeLimitDuringWarm). An
 // advisory not disqualified whose analysis runs past it returns a cappedError, its result discarded
 // as a stopped one is, and the scan goes on to the next. A disqualified advisory keeps its result
 // when the limit fires, as it does when the scan stops.

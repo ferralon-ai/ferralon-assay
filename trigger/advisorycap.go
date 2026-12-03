@@ -50,11 +50,12 @@ func withAdvisoryTimeLimit(analysis context.Context) (context.Context, context.C
 }
 
 // advisoryCapPoll is how often, while the scan's warm runs, an advisory's time limit asks whether
-// the advisory is waiting on it.
+// the advisory is waiting on another process's compute.
 var advisoryCapPoll = 100 * time.Millisecond
 
 // withAdvisoryTimeLimitDuringWarm is withAdvisoryTimeLimit counted from now, less the time the
-// advisory spends waiting on the scan's warm: while warm is open, each advisoryCapPoll for which
+// advisory spends waiting on another process's compute of a shared run-cache entry while the scan's
+// warm runs: while warm is open, each advisoryCapPoll for which
 // waiting reported true at its start does not count. Once warm is closed every moment counts, so a
 // waiting that stays true, as a marker a killed process left behind does, exempts nothing past the
 // warm. A nil waiting exempts nothing. The limit is checked once per advisoryCapPoll while warm is

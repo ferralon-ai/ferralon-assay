@@ -822,8 +822,8 @@ type Provenance struct {
 }
 
 // RunTimings is the wall time of one scan pass: end to end, and per stage. Stages holds each
-// pipeline stage summed over every advisory the pass assessed, and work_set, the work-set phase,
-// which runs once per pass. The gap between WallSeconds and the stage sum is the work done outside
+// pipeline stage summed over every advisory the pass assessed, and work_set, which is not a pipeline
+// stage but the once-per-pass work-set phase. The gap between WallSeconds and the stage sum is the work done outside
 // both (acquisition, publication).
 type RunTimings struct {
 	// WallSeconds is the elapsed time from the start of the run mode to the publication of this

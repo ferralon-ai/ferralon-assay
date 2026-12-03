@@ -2,9 +2,11 @@ package jsanalysis
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -246,5 +248,67 @@ func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
 func TestWarmRunCacheNeedsRunCache(t *testing.T) {
 	if _, err := WarmRunCache(context.Background(), plugin.WarmRunCacheRequest{BuildDir: t.TempDir(), DependencyCache: t.TempDir()}); err == nil {
 		t.Fatal("want an error without a run cache")
+	}
+}
+
+// TestWarmRunCacheVersionsParity pins that the install surfaces the warm stores are the ones
+// ResolveDependencyVersions reads: after a warm, it computes no install-surfaces entry and answers
+// as it does from a cold cache, on builds whose lock selection the two could plausibly read apart.
+func TestWarmRunCacheVersionsParity(t *testing.T) {
+	nestedLock := `{"name":"tools","lockfileVersion":3,"requires":true,"packages":{"":{"name":"tools","dependencies":{"qs":"6.5.0"}},` +
+		`"node_modules/qs":{"version":"6.5.0","resolved":"https://registry.npmjs.org/qs/-/qs-6.5.0.tgz"}}}`
+	for _, tc := range []struct {
+		name  string
+		extra map[string]string
+	}{
+		{name: "nested lockfile", extra: map[string]string{
+			"tools/package.json":      `{"name":"tools","version":"1.0.0","dependencies":{"qs":"6.5.0"}}`,
+			"tools/package-lock.json": nestedLock,
+		}},
+		{name: "unparseable lock", extra: map[string]string{
+			"legacy/package.json": `{"name":"legacy","version":"1.0.0"}`,
+			"legacy/yarn.lock":    "\x00\x01 this is not a yarn lockfile {{{\n",
+		}},
+		{name: "workspaces", extra: map[string]string{
+			"package.json":                 `{"name":"app","version":"1.0.0","private":true,"workspaces":["packages/*"]}`,
+			"packages/a/package.json":      `{"name":"a","version":"1.0.0","dependencies":{"qs":"6.5.0"}}`,
+			"packages/a/package-lock.json": nestedLock,
+			"packages/b/package.json":      `{"name":"b","version":"1.0.0"}`,
+			"packages/b/pnpm-lock.yaml":    "lockfileVersion: [[[ not yaml\n",
+		}},
+	} {
+		firstParty := map[string]string{"index.js": bodyParserApp}
+		maps.Copy(firstParty, tc.extra)
+		f := newDepFixture(t, firstParty, bodyParserPkg("node_modules/body-parser", "6.7.0"), qsPkg("node_modules/qs", "6.7.0"))
+		depCache := f.diskCache(t)
+		for _, strict := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, strict %v", tc.name, strict), func(t *testing.T) {
+				req := plugin.ResolveVersionsRequest{BuildDir: f.dir, Strict: strict}
+				cold, err := ResolveDependencyVersions(WithRunCacheDir(context.Background(), t.TempDir()), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				warmDir := t.TempDir()
+				ctx := WithRunCacheDir(context.Background(), warmDir)
+				if _, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: strict}); err != nil {
+					t.Fatal(err)
+				}
+				if len(entriesOf(t, warmDir, []string{"installsurfaces"})) == 0 {
+					t.Fatal("the warm stored no install surfaces; the fixture no longer exercises the shared entry")
+				}
+				counts := countComputes(t)
+				warm, err := ResolveDependencyVersions(ctx, req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if counts["installsurfaces"] != 0 {
+					t.Errorf("ResolveDependencyVersions computed install surfaces %d times after the warm", counts["installsurfaces"])
+				}
+				if !reflect.DeepEqual(warm, cold) {
+					t.Errorf("after the warm:\n%+v\nwant the cold answer:\n%+v", warm, cold)
+				}
+			})
+		}
 	}
 }

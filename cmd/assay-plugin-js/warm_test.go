@@ -144,7 +144,7 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 			}
 
 			coldCache := t.TempDir()
-			t.Setenv("ASSAY_JS_RUN_CACHE_DIR", coldCache)
+			t.Setenv(envRunCacheDir, coldCache)
 			advisories()
 			cold := callGraphEntries(t, coldCache)
 			if len(cold) == 0 {
@@ -152,7 +152,7 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 			}
 
 			cache := t.TempDir()
-			t.Setenv("ASSAY_JS_RUN_CACHE_DIR", cache)
+			t.Setenv(envRunCacheDir, cache)
 			resp := roundTrip(t, plugin.Request{Op: plugin.OpWarmRunCache, WarmRunCache: &plugin.WarmRunCacheRequest{BuildDir: dir, DependencyCache: depCache,
 				Strict: scan.strict, EntryOverride: scan.override}})
 			if resp.WarmRunCache == nil || len(resp.WarmRunCache.Steps) != scan.steps {

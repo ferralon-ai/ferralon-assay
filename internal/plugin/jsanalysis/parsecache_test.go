@@ -254,6 +254,9 @@ func TestParseProductsFailureStoresNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 		corrupt := entriesOf(t, cacheDir, []string{"index"})
+		if len(corrupt) == 0 {
+			t.Fatal("IndexSymbols stored no entry to corrupt")
+		}
 		for n := range corrupt {
 			if err := os.WriteFile(filepath.Join(cacheDir, n), []byte("{not json"), 0o644); err != nil {
 				t.Fatal(err)

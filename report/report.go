@@ -822,9 +822,9 @@ type Provenance struct {
 }
 
 // RunTimings is the wall time of one scan pass: end to end, and per stage. Stages holds each
-// pipeline stage summed over every advisory the pass assessed, and work_set, which is not a pipeline
-// stage but the once-per-pass work-set phase. The gap between WallSeconds and the stage sum is the work done outside
-// both (acquisition, publication).
+// pipeline stage summed over every advisory the pass assessed, and work_set, which is not a
+// pipeline stage but the once-per-pass work-set phase. The gap between WallSeconds and the stage
+// sum is the work done outside both (acquisition, publication).
 type RunTimings struct {
 	// WallSeconds is the elapsed time from the start of the run mode to the publication of this
 	// Report.
@@ -837,8 +837,8 @@ type RunTimings struct {
 type StageTiming struct {
 	// Stage is the pipeline stage name (e.g. "reachability_ingress"), or work_set.
 	Stage string `json:"stage"`
-	// Runs is how many times the stage ran: once per advisory that reached a pipeline stage, once
-	// for work_set.
+	// Runs is how many times the stage ran: once per advisory that reached a pipeline stage, and
+	// once for work_set on a scan-path run (a cve-watch run resolves no work set, so has none).
 	Runs int `json:"runs"`
 	// Seconds is the stage's total wall time across those runs.
 	Seconds float64 `json:"seconds"`

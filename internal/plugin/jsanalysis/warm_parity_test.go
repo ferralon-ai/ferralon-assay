@@ -13,9 +13,12 @@ import (
 	"github.com/ferralon-ai/ferralon-assay/plugin"
 )
 
-// warmedKinds is the run-cache entries a call-graph build stores: the graph, and the install
-// surfaces its dependency layout reads.
-var warmedKinds = []string{"callgraph", "installsurfaces"}
+// warmedKinds is the run-cache entries the warm stores: the build's parse products, the call graph,
+// and the install surfaces its dependency layout reads.
+var warmedKinds = []string{"index", "ingresses", "buildpackages", "callgraph", "installsurfaces"}
+
+// parseKinds is the build's parse products, which every fill of the warm stores first.
+var parseKinds = []string{"index", "ingresses", "buildpackages"}
 
 // warmAdvisory is one advisory's call-graph reads, every per-advisory request field set to that
 // advisory's value, so a field that reached a call-graph key would miss the warm.
@@ -93,10 +96,10 @@ func countComputes(t *testing.T) map[string]int {
 	return got
 }
 
-// TestWarmRunCacheKeyParity pins that the warm stores each call graph under the key every
-// advisory's ops read it by, for each combination of strict and the entry override: after a warm, no
-// advisory computes or stores a call graph, whatever its per-advisory request fields hold, and a
-// cold run of the same advisories stores exactly the graphs the warm does.
+// TestWarmRunCacheKeyParity pins that the warm stores each call graph and parse product under the key
+// every advisory's ops read it by, for each combination of strict and the entry override: after a
+// warm, no advisory computes or stores any of them, whatever its per-advisory request fields hold,
+// and a cold run of the same advisories stores exactly the entries the warm does.
 func TestWarmRunCacheKeyParity(t *testing.T) {
 	f := qsFixture(t)
 	depCache := f.diskCache(t)
@@ -107,8 +110,10 @@ func TestWarmRunCacheKeyParity(t *testing.T) {
 			for _, a := range warmAdvisories {
 				a.run(t, WithRunCacheDir(context.Background(), coldDir), f.dir, depCache, scan)
 			}
-			if cold["callgraph"] == 0 {
-				t.Fatal("a cold advisory never computes a call graph; the fixture no longer exercises it")
+			for _, k := range append([]string{"callgraph"}, parseKinds...) {
+				if cold[k] == 0 {
+					t.Fatalf("a cold advisory never computes %s; the fixture no longer exercises it", k)
+				}
 			}
 			coldEntries := entriesOf(t, coldDir, warmedKinds)
 
@@ -119,8 +124,8 @@ func TestWarmRunCacheKeyParity(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, s := range res.Steps {
-				if s.Kind != "callgraph" || s.Outcome != plugin.WarmStored {
-					t.Errorf("step %s = %s %s, want callgraph stored", s.Kind, s.Outcome, s.Detail)
+				if s.Outcome != plugin.WarmStored {
+					t.Errorf("step %s = %s %s, want stored", s.Kind, s.Outcome, s.Detail)
 				}
 			}
 			warmed := entriesOf(t, warmDir, warmedKinds)
@@ -144,9 +149,9 @@ func TestWarmRunCacheKeyParity(t *testing.T) {
 	}
 }
 
-// TestWarmRunCacheSteps pins the fills the warm runs for each combination of the scan-wide settings,
-// and that it warms nothing without a dependency cache, where every advisory builds its graph
-// uncached.
+// TestWarmRunCacheSteps pins the fills the warm runs for each combination of the scan-wide settings:
+// the parse products always, and no call graph without a dependency cache, where every advisory
+// builds its graph uncached.
 func TestWarmRunCacheSteps(t *testing.T) {
 	f := qsFixture(t)
 	depCache := f.diskCache(t)
@@ -157,15 +162,15 @@ func TestWarmRunCacheSteps(t *testing.T) {
 		want      []string
 		wantStore int
 	}{
-		{name: "no dependency cache", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, Strict: true, EntryOverride: override}, want: []string{plugin.WarmSkipped}},
-		{name: "plain", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache}, want: []string{plugin.WarmStored}, wantStore: 1},
-		{name: "strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: true}, want: []string{plugin.WarmStored, plugin.WarmStored}, wantStore: 2},
+		{name: "no dependency cache", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, Strict: true, EntryOverride: override}, want: []string{"callgraph=skipped"}},
+		{name: "plain", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache}, want: []string{graphStored}, wantStore: 1},
+		{name: "strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: true}, want: []string{graphStored, graphStored}, wantStore: 2},
 		{name: "override, strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: true, EntryOverride: override},
-			want: []string{plugin.WarmStored, plugin.WarmStored, plugin.WarmStored}, wantStore: 3},
+			want: []string{graphStored, graphStored, graphStored}, wantStore: 3},
 		{name: "override, not strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, EntryOverride: override},
-			want: []string{plugin.WarmStored, plugin.WarmStored}, wantStore: 2},
+			want: []string{graphStored, graphStored}, wantStore: 2},
 		{name: "override that removes nothing", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, EntryOverride: &plugin.EntryOverride{Lane: plugin.EntryLaneJS}},
-			want: []string{plugin.WarmStored}, wantStore: 1},
+			want: []string{graphStored}, wantStore: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cacheDir := t.TempDir()
@@ -173,18 +178,34 @@ func TestWarmRunCacheSteps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got []string
-			for _, s := range res.Steps {
-				got = append(got, s.Outcome)
-			}
-			if !slices.Equal(got, tc.want) {
-				t.Errorf("steps %+v, want outcomes %v", res.Steps, tc.want)
+			want := append(slices.Clone(parseSteps), tc.want...)
+			if got := stepsOf(res); !slices.Equal(got, want) {
+				t.Errorf("steps %v, want %v", got, want)
 			}
 			if n := len(entriesOf(t, cacheDir, []string{"callgraph"})); n != tc.wantStore {
 				t.Errorf("stored %d call graphs, want %d", n, tc.wantStore)
 			}
+			if n := len(entriesOf(t, cacheDir, parseKinds)); n != len(parseKinds) {
+				t.Errorf("stored %d parse products, want %d", n, len(parseKinds))
+			}
 		})
 	}
+}
+
+// graphStored is a stored call-graph fill, as stepsOf renders it.
+const graphStored = "callgraph=" + plugin.WarmStored
+
+// parseSteps is the fills of the parse products, as stepsOf renders them, which open every warm of
+// a build that loads.
+var parseSteps = []string{"index=stored", "ingresses=stored", "buildpackages=stored"}
+
+// stepsOf renders each step of res as kind=outcome.
+func stepsOf(res plugin.WarmRunCacheResult) []string {
+	var out []string
+	for _, s := range res.Steps {
+		out = append(out, s.Kind+"="+s.Outcome)
+	}
+	return out
 }
 
 // TestWarmRunCacheRefusesOverride pins that an override Reachability would refuse fails only its own
@@ -197,11 +218,7 @@ func TestWarmRunCacheRefusesOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var got []string
-	for _, s := range res.Steps {
-		got = append(got, s.Outcome)
-	}
-	if want := []string{plugin.WarmStored, plugin.WarmStored, plugin.WarmFailed}; !slices.Equal(got, want) {
+	if got, want := stepsOf(res), append(slices.Clone(parseSteps), graphStored, graphStored, "callgraph=failed"); !slices.Equal(got, want) {
 		t.Fatalf("steps %+v, want %v", res.Steps, want)
 	}
 	if n := len(entriesOf(t, cacheDir, []string{"callgraph"})); n != 2 {
@@ -210,7 +227,7 @@ func TestWarmRunCacheRefusesOverride(t *testing.T) {
 }
 
 // TestWarmRunCacheFailureStoresNothing pins that a fill that fails stores no entry, so the advisory
-// builds the graph once the build is there.
+// computes the graph and the parse products it reads once the build is there.
 func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
 	f := qsFixture(t)
 	depCache := f.diskCache(t)
@@ -222,8 +239,8 @@ func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Steps) != 2 || slices.ContainsFunc(res.Steps, func(s plugin.WarmStep) bool { return s.Outcome != plugin.WarmFailed }) {
-		t.Fatalf("steps %+v: want both fills of a missing build to fail", res.Steps)
+	if got, want := stepsOf(res), []string{"index=failed", "ingresses=failed", "buildpackages=failed", "callgraph=failed", "callgraph=failed"}; !slices.Equal(got, want) {
+		t.Fatalf("steps %+v: want every fill of a missing build to fail, %v", res.Steps, want)
 	}
 	if got := entriesOf(t, cacheDir, warmedKinds); len(got) != 0 {
 		t.Fatalf("failed fills left entries %v", got)
@@ -238,8 +255,10 @@ func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
 	if _, err := ResolveDependencySymbols(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	if counts["callgraph"] != 1 || len(entriesOf(t, cacheDir, []string{"callgraph"})) != 1 {
-		t.Errorf("the advisory computed the call graph %d times; want it computed and stored once", counts["callgraph"])
+	for _, k := range []string{"callgraph", "index", "buildpackages"} {
+		if counts[k] != 1 || len(entriesOf(t, cacheDir, []string{k})) != 1 {
+			t.Errorf("the advisory computed %s %d times; want it computed and stored once", k, counts[k])
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,8 +73,11 @@ func roundTrip(t *testing.T, req plugin.Request) plugin.Response {
 	return resp
 }
 
-// callGraphEntries is the call-graph entries in dir, each by name with its file.
-func callGraphEntries(t *testing.T, dir string) map[string]os.FileInfo {
+// warmedKinds is the run-cache entries the warm stores.
+var warmedKinds = []string{"index", "ingresses", "buildpackages", "callgraph", "installsurfaces"}
+
+// runCacheEntries is the warmed kinds' entries in dir, each by name with its file.
+func runCacheEntries(t *testing.T, dir string) map[string]os.FileInfo {
 	t.Helper()
 	des, err := os.ReadDir(dir)
 	if err != nil {
@@ -82,7 +86,7 @@ func callGraphEntries(t *testing.T, dir string) map[string]os.FileInfo {
 	out := map[string]os.FileInfo{}
 	for _, de := range des {
 		n := de.Name()
-		if i := strings.LastIndex(n, "-"); i < 0 || !slices.Contains([]string{"callgraph", "installsurfaces"}, n[:i]) {
+		if i := strings.LastIndex(n, "-"); i < 0 || !slices.Contains(warmedKinds, n[:i]) {
 			continue
 		}
 		fi, err := os.Stat(filepath.Join(dir, n))
@@ -96,8 +100,8 @@ func callGraphEntries(t *testing.T, dir string) map[string]os.FileInfo {
 
 // TestWarmRunCacheKeyParityOverTheWire pins, over the protocol the host speaks and with the run
 // cache reaching the analyzer the way the host passes it, that every advisory op after a warm finds
-// the warm's call graphs: none is replaced and none is added, whatever the advisory's own request
-// fields hold, for each combination of strict and the entry override.
+// the warm's call graphs and parse products: none is replaced and none is added, whatever the
+// advisory's own request fields hold, for each combination of strict and the entry override.
 func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 	dir := writeTree(t, map[string]string{
 		"package.json":      `{"name":"app","version":"1.0.0","dependencies":{"qs":"6.7.0"}}`,
@@ -116,10 +120,10 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 		override *plugin.EntryOverride
 		steps    int
 	}{
-		{"plain", false, nil, 1},
-		{"strict", true, nil, 2},
-		{"override, strict", true, &override, 3},
-		{"override, not strict", false, &override, 2},
+		{"plain", false, nil, 4},
+		{"strict", true, nil, 5},
+		{"override, strict", true, &override, 6},
+		{"override, not strict", false, &override, 5},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
 			advisories := func() {
@@ -146,9 +150,11 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 			coldCache := t.TempDir()
 			t.Setenv(envRunCacheDir, coldCache)
 			advisories()
-			cold := callGraphEntries(t, coldCache)
-			if len(cold) == 0 {
-				t.Fatal("cold advisories store no call graph; the fixture no longer exercises them")
+			cold := runCacheEntries(t, coldCache)
+			for _, k := range warmedKinds[:4] {
+				if !slices.ContainsFunc(slices.Collect(maps.Keys(cold)), func(n string) bool { return strings.HasPrefix(n, k+"-") }) {
+					t.Fatalf("cold advisories store no %s entry; the fixture no longer exercises it", k)
+				}
 			}
 
 			cache := t.TempDir()
@@ -163,7 +169,7 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 					t.Errorf("step %s = %s %s, want stored", s.Kind, s.Outcome, s.Detail)
 				}
 			}
-			warmed := callGraphEntries(t, cache)
+			warmed := runCacheEntries(t, cache)
 			for n := range cold {
 				if _, ok := warmed[n]; !ok {
 					t.Errorf("cold advisories store %s, which the warm did not", n)
@@ -171,7 +177,7 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 			}
 
 			advisories()
-			for n, fi := range callGraphEntries(t, cache) {
+			for n, fi := range runCacheEntries(t, cache) {
 				was, ok := warmed[n]
 				switch {
 				case !ok:

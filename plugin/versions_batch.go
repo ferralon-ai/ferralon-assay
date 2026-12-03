@@ -6,8 +6,8 @@ import (
 )
 
 // ResolveVersionsBatchRequest asks for the answer to ResolveVersionsRequest for every coordinate in
-// Coordinates from one read of the build files, without a plugin process and a parse per coordinate. Strict means what it does on ResolveVersionsRequest and applies to
-// every coordinate.
+// Coordinates from one read of the build files, without a plugin process and a parse per
+// coordinate. Strict means what it does on ResolveVersionsRequest and applies to every coordinate.
 type ResolveVersionsBatchRequest struct {
 	BuildDir    string   `json:"build_dir"`
 	Coordinates []string `json:"coordinates"`

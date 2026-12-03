@@ -17,7 +17,8 @@ import (
 //
 // Without a dependency cache every advisory builds its graph uncached, so there is nothing to
 // warm. Nothing is stored for a fill that fails; the advisory then builds it as it would have
-// without the warm.
+// without the warm. An override the lane refuses fails only its own fill, after the two that do
+// not read it: Reachability then refuses it, while the other ops still read the warmed graphs.
 func WarmRunCache(ctx context.Context, req plugin.WarmRunCacheRequest) (plugin.WarmRunCacheResult, error) {
 	var res plugin.WarmRunCacheResult
 	if runCacheDir(ctx) == "" {
@@ -26,10 +27,6 @@ func WarmRunCache(ctx context.Context, req plugin.WarmRunCacheRequest) (plugin.W
 	if req.DependencyCache == "" {
 		res.Steps = append(res.Steps, plugin.WarmStep{Kind: "callgraph", Outcome: plugin.WarmSkipped, Detail: "no dependency cache"})
 		return res, nil
-	}
-	override, err := entryOverrideOf(req.EntryOverride)
-	if err != nil {
-		return res, err
 	}
 	fill := func(override *plugin.EntryOverride, strict bool) {
 		_, _, err := callGraphAndClosure(ctx, req.BuildDir, req.DependencyCache, override, strict)
@@ -42,6 +39,11 @@ func WarmRunCache(ctx context.Context, req plugin.WarmRunCacheRequest) (plugin.W
 	fill(nil, false)
 	if req.Strict {
 		fill(nil, true)
+	}
+	override, err := entryOverrideOf(req.EntryOverride)
+	if err != nil {
+		res.Steps = append(res.Steps, plugin.WarmStep{Kind: "callgraph", Outcome: plugin.WarmFailed, Detail: err.Error()})
+		return res, nil
 	}
 	if override != nil {
 		fill(override, req.Strict)

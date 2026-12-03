@@ -185,12 +185,25 @@ func TestWarmRunCacheSteps(t *testing.T) {
 	}
 }
 
-// TestWarmRunCacheRefusesOverride pins that the warm refuses an override Reachability would refuse,
-// rather than warm a key no advisory reads.
+// TestWarmRunCacheRefusesOverride pins that an override Reachability would refuse fails only its own
+// fill, rather than warm a key no advisory reads, and leaves the graphs the other ops read warmed.
 func TestWarmRunCacheRefusesOverride(t *testing.T) {
-	ctx := WithRunCacheDir(context.Background(), t.TempDir())
-	if _, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: t.TempDir(), DependencyCache: t.TempDir(), EntryOverride: &plugin.EntryOverride{Lane: plugin.EntryLaneGo}}); err == nil {
-		t.Fatal("want an error for an override of another lane")
+	f := qsFixture(t)
+	cacheDir := t.TempDir()
+	ctx := WithRunCacheDir(context.Background(), cacheDir)
+	res, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: f.diskCache(t), Strict: true, EntryOverride: &plugin.EntryOverride{Lane: plugin.EntryLaneGo}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range res.Steps {
+		got = append(got, s.Outcome)
+	}
+	if want := []string{plugin.WarmStored, plugin.WarmStored, plugin.WarmFailed}; !slices.Equal(got, want) {
+		t.Fatalf("steps %+v, want %v", res.Steps, want)
+	}
+	if n := len(entriesOf(t, cacheDir, []string{"callgraph"})); n != 2 {
+		t.Errorf("stored %d call graphs, want the 2 an override does not key", n)
 	}
 }
 

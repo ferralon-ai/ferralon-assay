@@ -75,14 +75,29 @@ func inventoryWithin(analysis context.Context, codebase assessment.CodebaseRef, 
 }
 
 // cutShortFinding is the row for an advisory the scan stopped before assessing. Like
-// assessFailureFinding it carries no Package and no Basis: nothing was resolved for it.
-func cutShortFinding(adv assessment.VulnRef) report.AdvisoryFinding {
+// assessFailureFinding it carries no Package and no Basis: nothing was resolved for it. It does
+// carry the advisory's aliases from src, as an assessed row does, so a consumer joining on a CVE
+// or GHSA identifier finds the row rather than reading the advisory as absent.
+func cutShortFinding(adv assessment.VulnRef, src pipeline.AdvisorySource) report.AdvisoryFinding {
 	return report.AdvisoryFinding{
-		Advisory:           report.Advisory{ID: adv.ID, Source: adv.Source},
+		Advisory:           unassessedAdvisory(adv, src),
 		Verdict:            report.VerdictUndetermined,
 		UndeterminedReason: report.ReasonScanCutShort,
 		Evidence:           report.EvidenceSummary{Detail: "the scan stopped before this advisory was assessed"},
 	}
+}
+
+// unassessedAdvisory is the Advisory of a row built without an assessment: the advisory's ID and
+// source, and its aliases from src, so a consumer joining on a CVE or GHSA identifier finds the row.
+// The aliases are copied, so the row never shares a slice with src.
+func unassessedAdvisory(adv assessment.VulnRef, src pipeline.AdvisorySource) report.Advisory {
+	var aliases []string
+	if src != nil {
+		if facts, ok := src.Lookup(adv.ID); ok {
+			aliases = slices.Clone(facts.Aliases)
+		}
+	}
+	return report.Advisory{ID: adv.ID, Source: adv.Source, Aliases: aliases}
 }
 
 // cutShortCountSep separates a cut-short note's count from the stop's cause.

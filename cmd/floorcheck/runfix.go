@@ -780,6 +780,10 @@ type FixtureSummary struct {
 	Drift      int      `json:"drift"`
 	// Expectations is each expectation's outcome, in the fixture's order.
 	Expectations []ExpectSummary `json:"expectations,omitempty"`
+	// Grades is the reachability-grade distribution over the fixture's reachable rows, the same
+	// tally `floorcheck check` reports per repository. Nil when the fixture left no readable
+	// report.json. It is reported only: it never moves an outcome or the run's exit.
+	Grades *GradeCounts `json:"reachable_grades"`
 }
 
 // ExpectSummary is one expectation's outcome in a run summary.
@@ -875,8 +879,21 @@ func (s RunSummary) markdown() string {
 	return b.String()
 }
 
+// observedGrades is the grade tally of the report.json in an observation directory; nil when there
+// is none or it does not decode.
+func observedGrades(dir string) *GradeCounts {
+	r, err := readObservedReport(dir)
+	if err != nil {
+		return nil
+	}
+	return gradeCounts(r.Advisories)
+}
+
 func writeSummary(out string, results []FixtureResult) error {
 	s := summarizeRun(results)
+	for i := range s.Fixtures {
+		s.Fixtures[i].Grades = observedGrades(filepath.Join(out, s.Fixtures[i].Fixture))
+	}
 	js, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err

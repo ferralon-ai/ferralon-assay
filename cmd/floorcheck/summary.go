@@ -42,6 +42,64 @@ type LanguageResult struct {
 	PinnedQualified int `json:"pinned_qualified"`
 }
 
+// GradeCounts is the reachability-grade distribution over one repository's reachable rows
+// (reachable_candidate findings). Reachable is the sum of the other three counts.
+type GradeCounts struct {
+	Reachable       int `json:"reachable"`
+	AttackerTainted int `json:"attacker_tainted"`
+	ControlFlowOnly int `json:"control_flow_only"`
+	// Other counts the reachable rows with no grade, or with a grade this tally does not name.
+	Other int `json:"other"`
+}
+
+// gradeCounts tallies the grade of every reachable_candidate finding. Only those rows carry a grade;
+// a finding with any other verdict is not a reachable row and is not counted.
+func gradeCounts(findings []report.AdvisoryFinding) *GradeCounts {
+	g := &GradeCounts{}
+	for _, f := range findings {
+		if f.Verdict != report.VerdictReachableCandidate {
+			continue
+		}
+		g.Reachable++
+		switch f.Evidence.Grade {
+		case report.GradeAttackerTainted:
+			g.AttackerTainted++
+		case report.GradeControlFlowOnly:
+			g.ControlFlowOnly++
+		default:
+			g.Other++
+		}
+	}
+	return g
+}
+
+// formatGrades renders one repository's cells of the grade table; "—" for each when it has no
+// readable report.
+func formatGrades(g *GradeCounts) string {
+	if g == nil {
+		return "— | — | — | —"
+	}
+	return fmt.Sprintf("%d | %d | %d | %d", g.Reachable, g.AttackerTainted, g.ControlFlowOnly, g.Other)
+}
+
+// gradeMarkdown renders the per-repository grade distribution over reachable rows.
+func (s Summary) gradeMarkdown() string {
+	var b strings.Builder
+	b.WriteString("\n### Reachable rows by grade\n\n" +
+		"Counts `reachable_candidate` rows per repo by `reachability_grade`; `attacker_tainted` ranks above `control_flow_only`, " +
+		"and both are evidence strength, not a verdict. A zero in `attacker_tainted` means the grade fired on no row. " +
+		"`Other` is a reachable row with no grade.\n\n" +
+		"| Repo | Reachable | attacker_tainted | control_flow_only | Other |\n|---|---|---|---|---|\n")
+	for _, r := range s.Repos {
+		name := repoName(r.Repo)
+		if r.Ref != "" {
+			name += "@" + shortSHA(r.Ref)
+		}
+		fmt.Fprintf(&b, "| %s | %s |\n", cell(name), formatGrades(r.Grades))
+	}
+	return b.String()
+}
+
 // summarize evaluates every target against the scan results and builds the run's summary.
 func summarize(t Targets, results map[string]*scanResult, assayCommit, runURL string) Summary {
 	return summarizeWith(t, results, nil, nil, assayCommit, runURL)
@@ -232,6 +290,7 @@ func (s Summary) markdown() string {
 			cell(formatQualified(r)), cell(formatReasons(r.TopUndetermined)), truncated,
 			formatDuration(r.DurationSeconds), result)
 	}
+	b.WriteString(s.gradeMarkdown())
 	b.WriteString(s.showcaseMarkdown())
 	if len(failed) > 0 {
 		b.WriteString("\n### Failures\n\n")

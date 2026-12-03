@@ -31,6 +31,8 @@ type warmHarness struct {
 	mu       sync.Mutex
 	warms    []warmCall
 	phases   []string
+	// lang is the build's language as the checkout reports it; "go" when empty.
+	lang string
 }
 
 func newWarmHarness(t *testing.T) *warmHarness {
@@ -55,9 +57,9 @@ func newWarmHarness(t *testing.T) *warmHarness {
 // with outcome.
 func (h *warmHarness) fakeWarm(t *testing.T, hold func(ctx context.Context, id string), outcome func(id string) pipeline.WarmOutcome) {
 	t.Helper()
-	prev := warmGoRunCache
-	t.Cleanup(func() { warmGoRunCache = prev })
-	warmGoRunCache = func(ctx context.Context, _ artifact.Store, _ string, req assessment.Request, _ ...pipeline.AssessOption) pipeline.WarmOutcome {
+	prev := warmRunCache
+	t.Cleanup(func() { warmRunCache = prev })
+	warmRunCache = func(ctx context.Context, _ artifact.Store, _ string, req assessment.Request, _ ...pipeline.AssessOption) pipeline.WarmOutcome {
 		_, deadline := ctx.Deadline()
 		h.mu.Lock()
 		h.warms = append(h.warms, warmCall{id: req.Vulnerability.ID, deadline: deadline, scan: plugin.HasScanContext(ctx)})
@@ -78,8 +80,12 @@ func (h *warmHarness) run(t *testing.T, order ...string) *report.Report {
 		stopAt:           "never",
 		calls:            h.calls,
 	}
+	lang := h.lang
+	if lang == "" {
+		lang = "go"
+	}
 	opts := []pipeline.AssessOption{
-		pipeline.WithCheckout(fixedCheckout{dir: writeGoMod(t, wiringGoMod), lang: "go"}),
+		pipeline.WithCheckout(fixedCheckout{dir: writeGoMod(t, wiringGoMod), lang: lang}),
 		pipeline.WithPlugin(p),
 		pipeline.WithAdvisorySource(disqualifiableSource{}),
 	}
@@ -129,6 +135,35 @@ func TestBaseline_GoRunCacheWarm(t *testing.T) {
 		}
 		if n := countOf(h.phases, "warm"); n != 1 {
 			t.Errorf("warm phase reported %d times, want 1: %v", n, h.phases)
+		}
+	})
+
+	// A Python build's lane does not declare overlap (pipeline.WarmOverlaps), so its advisories are
+	// held until the warm is done. The warm holds until an advisory is analysed, or 300ms: a held
+	// advisory is analysed only after it.
+	t.Run("held until done for a Python build", func(t *testing.T) {
+		h := newWarmHarness(t)
+		h.lang = "python"
+		h.fakeWarm(t, func(ctx context.Context, _ string) {
+			deadline := time.After(300 * time.Millisecond)
+			for !slices.Contains(h.calls.order(), "GO-A-1") {
+				select {
+				case <-deadline:
+					return
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+		}, done)
+		h.run(t, "GO-D-1", "GO-A-1", "GO-A-2")
+		order := h.calls.order()
+		warmed := slices.Index(order, "warmed:GO-A-1")
+		if warmed < 0 {
+			t.Fatalf("calls = %v, want the warm to run for GO-A-1", order)
+		}
+		for _, id := range []string{"GO-A-1", "GO-A-2"} {
+			if i := slices.Index(order, id); i < warmed {
+				t.Errorf("calls = %v, want %s analysed after the warm", order, id)
+			}
 		}
 	})
 

@@ -88,8 +88,8 @@ job summary still lands.
 
 An advisory against your repository's own Go module is placed by the module's release tags. The
 `actions/checkout` default fetches one commit and no tags, so on that checkout such a row stays
-`undetermined` (`own_release_version_unknown`). Set `fetch-depth: 0` and `fetch-tags: true` on the
-checkout step to resolve it; the
+*Exposure assessment incomplete* (`undetermined`, reason `own_release_version_unknown`). Set
+`fetch-depth: 0` and `fetch-tags: true` on the checkout step to resolve it; the
 [operator guide](docs/operator-guide.md#undetermined-reasons) says how the tags are read.
 
 A JavaScript scan reads its dependencies' code by default: it fetches each package the lockfile
@@ -107,12 +107,13 @@ the token the scan sent fails the run: the token is expired or wrong, or a curat
 blocking a package. On `cve-watch`, a registry that has served the repository and now serves
 nothing, or answers with a transient error, holds the advisory cursor, and the run fails once that
 has lasted 3 runs and 24 hours. A `cve-watch` run that read less dependency code than the
-lockfile pins does not keep a disqualified or not-exploitable verdict it reached on an advisory
+lockfile pins does not keep a `disqualified` or `not_exploitable` verdict it reached on an advisory
 affecting a package it could not fetch, or one it cannot tie to the packages it fetched: the advisory
-shows as undetermined with reason `dependency_not_fetched`, and the next `cve-watch` run assesses
-it again, even when OSV reports nothing new. So does an advisory that run left undetermined, as a
-not-exploitable verdict on a package it did fetch is left undetermined while any package went
-unread. While a registry still serves nothing, the next run counts toward the 3-run limit too. A
+shows as *Exposure assessment incomplete* (`undetermined`, reason `dependency_not_fetched`), and the
+next `cve-watch` run assesses it again, even when OSV reports nothing new. So does an advisory that
+run left `undetermined`, as a `not_exploitable` verdict on a package it did fetch is left
+`undetermined` while any package went unread. While a registry still serves nothing, the next run
+counts toward the 3-run limit too. A
 run with `dependency-code: off` stops the reassessment: its verdicts are the ones a scan without
 dependency code reaches. The job summary names the registry
 and the fix when a token is missing or refused, or the cursor is held or stalled; the Report and
@@ -227,6 +228,19 @@ The output is a neutral scan `Report`: one finding per advisory, each backed by 
 pipeline actually collected — a resolved dependency version, candidate reachability paths, or a
 documented disqualification.
 
+Each finding carries one of five verdicts. The job summary, PR comment and HTML report show it as a
+plain-words label; the JSON, SARIF and exit codes keep the raw name.
+
+| Label shown | Raw verdict |
+|---|---|
+| Call path found | `reachable_candidate` |
+| Exposure ruled out for this scan scope | `not_exploitable` |
+| Outside the affected range | `disqualified` |
+| Exposure assessment incomplete | `undetermined` |
+| Malicious package present | `malicious_package_present` |
+
+[docs/language-support.md](docs/language-support.md#verdicts) says what each verdict means.
+
 A finding the pipeline could not soundly resolve is reported as exactly that. Assay **fails open**:
 it never narrates an absence of evidence as "not affected." That distinction is the whole point of
 the report — an unresolved advisory and a disqualified one are different claims, and conflating them
@@ -265,7 +279,8 @@ one is set. Either way, a job timeout or cancellation still stops analysis and g
 One advisory's analysis may also run for at most `advisory-timeout` (the `-advisory-timeout` flag or
 `ASSAY_ADVISORY_TIMEOUT`), a third of `scan-timeout` unless set (`5m` at the `15m` default; no limit
 when the scan has none), so one slow advisory cannot spend the whole scan. An advisory that runs past
-it is stopped and reported undetermined (`advisory_time_limit`) with the limit named, never as safe;
+it is stopped and reported as *Exposure assessment incomplete* (`undetermined`, reason
+`advisory_time_limit`) with the limit named, never as safe;
 the scan goes on to the next advisory, and a later `cve-watch` run assesses it again under the same
 limit. The next baseline assesses it after the rest of its band, and `pr-inherit` and `cve-watch`
 retry it after every other advisory they assess. `0` sets no per-advisory limit. The limit bounds
@@ -390,8 +405,8 @@ and disqualify advisories your pinned version is provably outside. The
 [language capability matrix](docs/capabilities/README.md) has the per-language specifics.
 
 **Non-fit:** Assay is not a patcher — it does not generate or apply a fix. It does not run the
-program it scans or synthesize an exploit; a `reachable_candidate`
-verdict is a candidate, never a proof of exploitability. It is pre-1.0 — see
+program it scans or synthesize an exploit; a *Call path found* (`reachable_candidate`) verdict is a
+candidate, never a proof of exploitability. It is pre-1.0 — see
 [API stability](#api-stability) before depending on it as a Go library.
 
 ## Run modes

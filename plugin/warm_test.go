@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -240,6 +241,25 @@ func (p *warmingPlugin) warmRunCache(context.Context, WarmRunCacheRequest) (Warm
 	return p.res, p.err
 }
 
+// fakePythonPlugin is a Python client whose binary answers any request with response on stdout,
+// stderr on stderr and exit status exit, as cmd/assay-plugin-python answers.
+func fakePythonPlugin(t *testing.T, response, stderr string, exit int) LanguagePlugin {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell script as the stand-in plugin binary")
+	}
+	bin := filepath.Join(t.TempDir(), "assay-plugin-python")
+	script := fmt.Sprintf("#!/bin/sh\ncat >/dev/null\nprintf '%%s\\n' '%s'\nprintf '%%s\\n' '%s' >&2\nexit %d\n", response, stderr, exit)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p, err := NewPythonPlugin(WithPythonBinaryPath(bin), WithPythonRunCacheDir(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 // TestWarmRunCache pins when the warm is supported: only a plugin that has the operation, reached
 // through the wrappers, and whose binary knows it.
 func TestWarmRunCache(t *testing.T) {
@@ -249,6 +269,13 @@ func TestWarmRunCache(t *testing.T) {
 	}
 	stored := WarmRunCacheResult{Steps: []WarmStep{{Kind: "govulncheck", Outcome: WarmStored}}}
 	olderBinary := fmt.Errorf("plugin: %s failed: unknown op %q", OpWarmRunCache, OpWarmRunCache)
+	pyDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(pyDir, "app.py"), []byte("def main():\n    pass\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pyWarmed := fakePythonPlugin(t, `{"protocol":"`+ProtocolVersion+`","warm_run_cache":{"steps":[{"kind":"callgraph","outcome":"stored"},{"kind":"index","outcome":"stored"},{"kind":"ingress","outcome":"stored"}]}}`, "", 0)
+	pyOlder := fakePythonPlugin(t, `{"protocol":"`+ProtocolVersion+`","error":"unknown op \"warm_run_cache\""}`, `unknown op "warm_run_cache"`, 1)
+	pyFailed := fakePythonPlugin(t, "", "killed", 1)
 	tests := []struct {
 		name          string
 		p             LanguagePlugin
@@ -264,6 +291,12 @@ func TestWarmRunCache(t *testing.T) {
 		{name: "warm failed", p: Memoize(&warmingPlugin{err: errors.New("plugin: warm_run_cache failed: killed")}), wantSupported: true, wantErr: true},
 		{name: "multi, routed to the warmer", p: NewMultiPlugin(&warmingPlugin{res: stored}), dir: goDir, wantSupported: true, wantSteps: 1},
 		{name: "multi, no plugin for the tree", p: NewMultiPlugin(&warmingPlugin{res: stored}), dir: t.TempDir()},
+		{name: "python", p: pyWarmed, dir: pyDir, wantSupported: true, wantSteps: 3},
+		{name: "python, memoized", p: Memoize(pyWarmed), dir: pyDir, wantSupported: true, wantSteps: 3},
+		{name: "python, older plugin binary", p: Memoize(pyOlder), dir: pyDir},
+		{name: "python, warm failed", p: Memoize(pyFailed), dir: pyDir, wantSupported: true, wantErr: true},
+		{name: "multi, routed to python", p: NewMultiPlugin(&warmingPlugin{res: stored}, pyWarmed), dir: pyDir, wantSupported: true, wantSteps: 3},
+		{name: "multi, routed to go", p: NewMultiPlugin(&warmingPlugin{res: stored}, pyWarmed), dir: goDir, wantSupported: true, wantSteps: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

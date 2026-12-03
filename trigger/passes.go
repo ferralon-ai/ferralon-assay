@@ -31,11 +31,13 @@ import (
 // stage still runs once per advisory, in the order assess runs them, so a scan that never stops
 // builds the Report assess builds.
 //
-// Alongside both runs the scan's warm of the Go run cache (pipeline.WarmGoRunCache). The first pass
+// Alongside both runs the scan's warm of the run cache (pipeline.WarmRunCache). The first pass
 // hands it each advisory it does not settle, and the warm runs on a goroutine of its own, under the
-// scan's context, from the first of them until one is an advisory it warms for. The second pass does
-// not wait for it: an advisory whose analysis reads an entry the warm is computing waits for that
-// entry alone, through the run cache's lock, and one that reads none goes on. An advisory's time
+// scan's context, from the first of them until one is an advisory it warms for. The second pass holds
+// each advisory's analysis until the warm is done, unless the advisory's build is of a lane whose run
+// cache declares it safe to overlap (pipeline.WarmOverlaps). For such a build an advisory whose
+// analysis reads an entry the warm is computing waits for that entry alone, through the run cache's
+// lock, and one that reads none goes on. An advisory's time
 // limit counts from when its analysis starts, less the time it spends, while the warm runs, waiting
 // on a run cache entry's lock (withAdvisoryTimeLimitDuringWarm): no advisory is stopped for the
 // warm's entries, which no single advisory pays for, and one that waits on none is held to the limit
@@ -57,7 +59,7 @@ type advisoryPasses struct {
 	lockWaits string
 }
 
-// scanWarm is the warm of the scan's Go run cache. ran and elapsed are written before done is
+// scanWarm is the warm of the scan's run cache. ran and elapsed are written before done is
 // closed; reported is read and written only on the goroutine that calls assess and close.
 type scanWarm struct {
 	// candidates are the advisories the first pass did not settle, in order.
@@ -69,13 +71,15 @@ type scanWarm struct {
 	reported bool
 }
 
-// warmGoRunCache is pipeline.WarmGoRunCache, replaced in tests.
-var warmGoRunCache = pipeline.WarmGoRunCache
+// warmRunCache is pipeline.WarmRunCache, replaced in tests.
+var warmRunCache = pipeline.WarmRunCache
 
 // stagedAssessment is one advisory between the passes. Its fields are written by the first pass
 // before ready is closed and read by assess after.
 type stagedAssessment struct {
-	ready       chan struct{}
+	ready chan struct{}
+	// warmed is closed once the scan's warm no longer holds back this advisory's analysis.
+	warmed      chan struct{}
 	vuln        assessment.VulnRef
 	assessments assessment.Store
 	store       artifact.Store
@@ -119,7 +123,7 @@ func newAdvisoryPasses(analysis context.Context, reqs []assessment.Request, opts
 	}
 	items := make([]*stagedAssessment, len(reqs))
 	for i, req := range reqs {
-		items[i] = &stagedAssessment{ready: make(chan struct{}), vuln: req.Vulnerability}
+		items[i] = &stagedAssessment{ready: make(chan struct{}), warmed: make(chan struct{}), vuln: req.Vulnerability}
 		p.staged[i] = items[i]
 	}
 	go p.runWarm(first, items, reqs, opts)
@@ -140,18 +144,30 @@ func newAdvisoryPasses(analysis context.Context, reqs []assessment.Request, opts
 	return p
 }
 
-// runWarm warms the Go run cache the scan's advisories share, once, under the scan's context so no
+// runWarm warms the run cache the scan's advisories share, once, under the scan's context so no
 // advisory's time limit cuts it short. Each candidate is tried in turn until the warm is done with
-// one (pipeline.WarmOutcome.Done); it reads that advisory's settled build.
+// one (pipeline.WarmOutcome.Done); it reads that advisory's settled build. A candidate the warm is
+// not done with releases the advisories up to it from the hold, and the end of the warm releases
+// the rest.
 func (p *advisoryPasses) runWarm(ctx context.Context, items []*stagedAssessment, reqs []assessment.Request, opts []pipeline.AssessOption) {
 	w := p.warm
-	defer close(w.done)
+	next := 0
+	release := func(upTo int) {
+		for ; next < upTo; next++ {
+			close(items[next].warmed)
+		}
+	}
+	// Done before release, so an advisory the end of the warm lets through sees it finished.
+	defer func() {
+		close(w.done)
+		release(len(items))
+	}()
 	for i := range w.candidates {
 		if ctx.Err() != nil {
 			return
 		}
 		start := time.Now()
-		out := warmGoRunCache(ctx, items[i].store, items[i].id, reqs[i], opts...)
+		out := warmRunCache(ctx, items[i].store, items[i].id, reqs[i], opts...)
 		if out.Ran {
 			w.ran, w.elapsed = true, time.Since(start)
 		}
@@ -159,6 +175,7 @@ func (p *advisoryPasses) runWarm(ctx context.Context, items []*stagedAssessment,
 			log.Printf("trigger: warm_run_cache: %s (%s)", out.Detail, time.Since(start).Round(time.Millisecond))
 			return
 		}
+		release(i + 1)
 	}
 }
 
@@ -260,6 +277,12 @@ func (p *advisoryPasses) assess(i int) (artifact.Store, string, bool, error) {
 			observeAssessed(p.analysis, s.vuln, time.Now().Add(-s.elapsed))
 		}
 		return nil, "", false, s.err
+	}
+	if !s.settled && !pipeline.WarmOverlaps(s.store, s.id) {
+		select {
+		case <-s.warmed:
+		case <-p.analysis.Done():
+		}
 	}
 	p.reportWarm()
 	if p.analysis.Err() != nil {

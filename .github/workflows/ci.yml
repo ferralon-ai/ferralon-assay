@@ -1,8 +1,8 @@
 name: CI
 
-# Green-gates every pull request and every push to main: build, vet, gofmt, and the hermetic
-# test suite. Live/network tests are //go:build live gated and never run in the test job, which
-# runs with no corpus fixtures and no network access.
+# Green-gates every pull request and every push to main: build, vet, gofmt, the hermetic test
+# suite, and the race detector over the concurrent packages. Live/network tests are //go:build live
+# gated and never run in the test job, which runs with no corpus fixtures and no network access.
 #
 # The self-scan job runs this checkout's own action.yml (`uses: ./`) against this repository with
 # the default scanner-version, so every change exercises the Action end to end: the minor alias
@@ -49,6 +49,38 @@ jobs:
 
       - name: Test
         run: go test ./...
+
+  # The race detector over the packages with concurrent code or concurrency tests: the trigger and
+  # pipeline fan-out, the plugin host and its in-process lanes, the artifact store, host matching,
+  # and the CLI. It runs beside the test job rather than inside it so the suite's wall time does not
+  # grow by the detector's overhead. The Go and Java analyzers each take longer under the detector
+  # than the rest together, so each has its own shard.
+  race:
+    name: race (${{ matrix.shard }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: goanalysis
+            packages: ./internal/plugin/goanalysis
+          - shard: javaanalysis
+            packages: ./internal/plugin/javaanalysis
+          - shard: rest
+            packages: >-
+              ./trigger/... ./pipeline/... ./plugin/... ./artifact/... ./hostmatch/... ./cmd/ferralon-assay
+              $(go list ./internal/plugin/... | grep -vE '/internal/plugin/(goanalysis|javaanalysis)$')
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test with the race detector
+        run: go test -race -timeout 40m ${{ matrix.packages }}
 
   # Does this change touch the C/C++ lane? Pushes to main always say yes, so a break stays visible
   # there; a pull request says yes only when it touches plugins/cfamily (the pin files and the cgx

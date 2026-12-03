@@ -13,7 +13,7 @@ import (
 // tree, and each assessment otherwise re-runs the call graph, ingress discovery and manifest reads
 // from scratch.
 //
-// Memoized: IndexSymbols, ResolveDependencyVersions, CallGraph, FindIngresses, BuildManifest and
+// Memoized: IndexSymbols, ResolveDependencyVersions, ResolveDependencyVersionsBatch, CallGraph, FindIngresses, BuildManifest and
 // ResolveInventory, keyed on the op and the request's JSON encoding. Never memoized: any operation
 // whose request names the advisory (ResolveDependencySymbols, Reachability) and the operations that
 // act on per-advisory sinks (ComputeTaint, GenerateHarness).
@@ -52,7 +52,10 @@ type memoCall struct {
 	rev       reverseIndex
 }
 
-var _ LanguagePlugin = (*memoPlugin)(nil)
+var (
+	_ LanguagePlugin  = (*memoPlugin)(nil)
+	_ VersionsBatcher = (*memoPlugin)(nil)
+)
 
 // memoized runs op through m's cache and hands the caller its own decode of the answer.
 func memoized[Req, Res any](ctx context.Context, m *memoPlugin, op string, req Req, run func(context.Context, Req) (Res, error)) (Res, error) {
@@ -178,6 +181,14 @@ func (m *memoPlugin) ResolveDependencySymbols(ctx context.Context, req ResolveSy
 
 func (m *memoPlugin) ResolveDependencyVersions(ctx context.Context, req ResolveVersionsRequest) (DependencyVersionResult, error) {
 	return memoized(ctx, m, OpResolveVersions, req, m.inner.ResolveDependencyVersions)
+}
+
+func (m *memoPlugin) ResolveDependencyVersionsBatch(ctx context.Context, req ResolveVersionsBatchRequest) (ResolveVersionsBatchResult, error) {
+	b, ok := m.inner.(VersionsBatcher)
+	if !ok {
+		return ResolveVersionsBatchResult{}, ErrBatchUnsupported
+	}
+	return memoized(ctx, m, OpResolveVersionsBatch, req, b.ResolveDependencyVersionsBatch)
 }
 
 func (m *memoPlugin) CallGraph(ctx context.Context, req CallGraphRequest) (CallGraphResult, error) {

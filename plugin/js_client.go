@@ -23,7 +23,10 @@ type jsPlugin struct {
 	metrics     pluginMetrics
 }
 
-var _ LanguagePlugin = (*jsPlugin)(nil)
+var (
+	_ LanguagePlugin  = (*jsPlugin)(nil)
+	_ VersionsBatcher = (*jsPlugin)(nil)
+)
 
 // JSOption configures a jsPlugin during construction.
 type JSOption func(*jsPlugin)
@@ -112,6 +115,17 @@ func (p *jsPlugin) ResolveDependencyVersions(ctx context.Context, req ResolveVer
 		return DependencyVersionResult{}, fmt.Errorf("plugin: %s response missing version_result payload", OpResolveVersions)
 	}
 	return *resp.VersionResult, nil
+}
+
+func (p *jsPlugin) ResolveDependencyVersionsBatch(ctx context.Context, req ResolveVersionsBatchRequest) (ResolveVersionsBatchResult, error) {
+	resp, err := p.run(ctx, Request{Op: OpResolveVersionsBatch, ResolveVersionsBatch: &req})
+	if err != nil {
+		return ResolveVersionsBatchResult{}, err
+	}
+	if resp.VersionBatch == nil {
+		return ResolveVersionsBatchResult{}, fmt.Errorf("plugin: %s response missing version_batch payload", OpResolveVersionsBatch)
+	}
+	return *resp.VersionBatch, nil
 }
 
 func (p *jsPlugin) CallGraph(ctx context.Context, req CallGraphRequest) (CallGraphResult, error) {

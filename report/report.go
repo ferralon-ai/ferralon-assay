@@ -821,22 +821,24 @@ type Provenance struct {
 	Timings *RunTimings `json:"timings,omitempty"`
 }
 
-// RunTimings is the wall time of one scan pass: end to end, and per pipeline stage summed over
-// every advisory the pass assessed. The gap between WallSeconds and the stage sum is the work done
-// outside the per-advisory pipeline (acquisition, work-set resolution, publication).
+// RunTimings is the wall time of one scan pass: end to end, and per stage. Stages holds each
+// pipeline stage summed over every advisory the pass assessed, and work_set, which is not a pipeline
+// stage but the once-per-pass work-set phase. The gap between WallSeconds and the stage sum is the work done outside
+// both (acquisition, publication).
 type RunTimings struct {
 	// WallSeconds is the elapsed time from the start of the run mode to the publication of this
 	// Report.
 	WallSeconds float64 `json:"wall_seconds"`
-	// Stages lists each pipeline stage in the order it first ran.
+	// Stages lists each pipeline stage, and work_set, in the order it first ran.
 	Stages []StageTiming `json:"stages,omitempty"`
 }
 
-// StageTiming is one pipeline stage's accumulated wall time over a pass.
+// StageTiming is one stage's accumulated wall time over a pass.
 type StageTiming struct {
-	// Stage is the pipeline stage name (e.g. "reachability_ingress").
+	// Stage is the pipeline stage name (e.g. "reachability_ingress"), or work_set.
 	Stage string `json:"stage"`
-	// Runs is how many times the stage ran — once per advisory that reached it.
+	// Runs is how many times the stage ran: once per advisory that reached a pipeline stage, once
+	// for work_set.
 	Runs int `json:"runs"`
 	// Seconds is the stage's total wall time across those runs.
 	Seconds float64 `json:"seconds"`

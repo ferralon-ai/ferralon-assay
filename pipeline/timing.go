@@ -63,3 +63,15 @@ func stageTimerFrom(ctx context.Context) *StageTimer {
 	t, _ := ctx.Value(stageTimerKey{}).(*StageTimer)
 	return t
 }
+
+// TimeStage starts timing stage on the StageTimer ctx carries and returns the function that stops
+// it, for work done outside the assessment pipeline that a Report's timings should still show. With
+// no StageTimer on ctx the returned function does nothing.
+func TimeStage(ctx context.Context, stage string) (stop func()) {
+	t := stageTimerFrom(ctx)
+	if t == nil {
+		return func() {}
+	}
+	start := time.Now()
+	return func() { t.record(stage, time.Since(start)) }
+}

@@ -5,10 +5,10 @@
 // source scanner links ONLY into this binary — never into the host binary.
 //
 // This binary deliberately mirrors cmd/assay-plugin-java: same one-shot protocol,
-// same hard-error-vs-declared-partiality contract. It ships eleven LIVE ops —
+// same hard-error-vs-declared-partiality contract. It ships twelve LIVE ops —
 // index_symbols, resolve_symbols, call_graph, find_ingresses, resolve_versions,
-// reachability, compute_taint, generate_harness, build_manifest, resolve_inventory,
-// warm_run_cache — backed by the real
+// resolve_versions_batch, reachability, compute_taint, generate_harness, build_manifest,
+// resolve_inventory, warm_run_cache — backed by the real
 // source-level analysis. resolve_versions reads installed versions from npm/yarn/pnpm
 // lockfiles; reachability and compute_taint derive source→sink paths over the lexical
 // call graph (declared Partial where the lexer cannot resolve dynamic dispatch / value
@@ -115,6 +115,16 @@ func dispatch(ctx context.Context, req plugin.Request) (plugin.Response, error) 
 			return plugin.Response{}, err
 		}
 		return plugin.Response{VersionResult: &res}, nil
+
+	case plugin.OpResolveVersionsBatch:
+		if req.ResolveVersionsBatch == nil {
+			return plugin.Response{}, fmt.Errorf("%s: missing resolve_versions_batch request", req.Op)
+		}
+		res, err := jsanalysis.ResolveDependencyVersionsBatch(ctx, *req.ResolveVersionsBatch)
+		if err != nil {
+			return plugin.Response{}, err
+		}
+		return plugin.Response{VersionBatch: &res}, nil
 
 	case plugin.OpCallGraph:
 		if req.CallGraph == nil {

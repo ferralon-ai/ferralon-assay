@@ -69,23 +69,96 @@ import (
 // ordering) is applied by the pipeline disqualification predicate (pipeline/npm_version.go),
 // never here.
 func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRequest) (plugin.DependencyVersionResult, error) {
-	info, err := os.Stat(req.BuildDir)
+	r, err := readVersions(ctx, req.BuildDir, req.Strict)
 	if err != nil {
-		return plugin.DependencyVersionResult{}, fmt.Errorf("jsanalysis: stat build dir %q: %w", req.BuildDir, err)
+		return plugin.DependencyVersionResult{}, err
+	}
+	res := plugin.DependencyVersionResult{
+		Partiality:  r.part,
+		All:         r.all,
+		Exhaustive:  exhaustiveLockSet(req.BuildDir, req.Coordinate, r.parsed, r.lockFailed) && !r.scriptWithheld,
+		Annotations: r.annotations,
+	}
+	want := normalizeNPMCoordinate(req.Coordinate)
+	res.Match, res.Found = r.match(r.installs, want)
+	for _, d := range r.installs {
+		if want != "" && normalizeNPMCoordinate(d.Coordinate) == want {
+			res.Matches = append(res.Matches, d)
+		}
+	}
+	res.MatchesComplete = len(res.Matches) > 0 && lockSetCovers(req.BuildDir, req.Coordinate, r.parsed, r.parseFailed) &&
+		!installedCopyPresent(req.BuildDir, want, false)
+	return res, nil
+}
+
+// ResolveDependencyVersionsBatch answers ResolveDependencyVersions for every coordinate in req
+// from one read of the build tree. Each entry holds what the per-coordinate op reports as Found and
+// Match, chosen by the same rule over the same entries; the evidence a single-coordinate answer
+// carries beside them is not repeated per coordinate. Every requested coordinate has an entry, a
+// coordinate nothing declares or installs as Found=false.
+func ResolveDependencyVersionsBatch(ctx context.Context, req plugin.ResolveVersionsBatchRequest) (plugin.ResolveVersionsBatchResult, error) {
+	r, err := readVersions(ctx, req.BuildDir, req.Strict)
+	if err != nil {
+		return plugin.ResolveVersionsBatchResult{}, err
+	}
+	byName := make(map[string][]plugin.ResolvedDependency)
+	for _, d := range r.installs {
+		n := normalizeNPMCoordinate(d.Coordinate)
+		byName[n] = append(byName[n], d)
+	}
+	out := make(map[string]plugin.DependencyVersionMatch, len(req.Coordinates))
+	for _, c := range req.Coordinates {
+		want := normalizeNPMCoordinate(c)
+		m, found := r.match(byName[want], want)
+		out[c] = plugin.DependencyVersionMatch{Found: found, Match: m}
+	}
+	return plugin.ResolveVersionsBatchResult{Matches: out}, nil
+}
+
+// versionRead is what the version ops learn from the build tree before they look at a coordinate.
+type versionRead struct {
+	all         []plugin.ResolvedDependency // every parsed declaration, or the declared seeds with no lockfile
+	installs    []plugin.ResolvedDependency // all, then the installed copies
+	parsed      map[string]lockInfo
+	part        plugin.Partiality
+	annotations []plugin.Annotation
+
+	parseFailed    bool
+	lockFailed     bool // a lock that does not parse; exhaustiveLockSet judges every other surface itself
+	scriptWithheld bool
+}
+
+// match is the Match and Found for want among group, the entries of installs that carry it. An
+// answer from a tree that did not read cleanly is UNRESOLVED, never one copy's version.
+func (r versionRead) match(group []plugin.ResolvedDependency, want string) (plugin.ResolvedDependency, bool) {
+	m, found := matchCoordinate(group, want)
+	if r.parseFailed && found {
+		m.Version = ""
+		m.Resolved = false
+	}
+	return m, found
+}
+
+// readVersions reads the lockfiles, installed copies and install surfaces under buildDir, which
+// do not depend on the coordinate asked about.
+func readVersions(ctx context.Context, buildDir string, strict bool) (versionRead, error) {
+	info, err := os.Stat(buildDir)
+	if err != nil {
+		return versionRead{}, fmt.Errorf("jsanalysis: stat build dir %q: %w", buildDir, err)
 	}
 	if !info.IsDir() {
-		return plugin.DependencyVersionResult{}, fmt.Errorf("jsanalysis: build dir %q is not a directory", req.BuildDir)
+		return versionRead{}, fmt.Errorf("jsanalysis: build dir %q is not a directory", buildDir)
 	}
 
-	locks := lockFiles(req.BuildDir)
-	copies, copiesRead := installedCopies(req.BuildDir)
+	locks := lockFiles(buildDir)
+	copies, copiesRead := installedCopies(buildDir)
 
 	var (
 		all    []plugin.ResolvedDependency
 		parsed = make(map[string]lockInfo, len(locks))
 	)
 	parseFailed := !copiesRead
-	lockFailed := false // a lock that does not parse; exhaustiveLockSet judges every other surface itself
+	lockFailed := false
 	for _, l := range locks {
 		info, ok := parseLockfile(l)
 		if !ok {
@@ -97,10 +170,10 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 		parsed[l] = info
 		all = append(all, info.deps...)
 	}
-	f := installSurfaces(ctx, req.BuildDir, func() map[string]lockInfo { return parsed })
+	f := installSurfaces(ctx, buildDir, func() map[string]lockInfo { return parsed })
 	unread, scriptWithheld, unrecognised, inactive, lockAssumed, buildAssumed := f.Unread, f.ScriptWithheld, f.Unrecognised, f.Inactive, f.LockAssumed, f.BuildAssumed
 	cause := surfaceCause(f.UnreadAt, f.WithheldOn, scriptWithheld)
-	if req.Strict && (lockAssumed || buildAssumed || len(inactive) > 0) {
+	if strict && (lockAssumed || buildAssumed || len(inactive) > 0) {
 		// An install the answer takes to honour the lockfile, or to be inactive, withholds in strict
 		// mode as an install the lane cannot read does.
 		cause = joinCause(cause, strictCause(lockAssumed || buildAssumed, inactive))
@@ -115,7 +188,7 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 		// No installed-version source. Seed every DECLARED dependency as UNRESOLVED so the
 		// predicate still evaluates it (fail-open) instead of reading its absence from All
 		// as "not a dependency".
-		all = declaredDependencies(req.BuildDir)
+		all = declaredDependencies(buildDir)
 		part = plugin.Partial(plugin.PartialReasonNoManifest)
 	case parseFailed && unrecognised != "":
 		part = plugin.Partial(plugin.PartialReasonToolFailure, plugin.PartialReasonUnrecognisedInstallSurface+":"+unrecognised)
@@ -126,33 +199,23 @@ func ResolveDependencyVersions(ctx context.Context, req plugin.ResolveVersionsRe
 		part.Cause = cause
 	}
 
-	res := plugin.DependencyVersionResult{
-		Partiality:  part,
-		All:         all,
-		Exhaustive:  exhaustiveLockSet(req.BuildDir, req.Coordinate, parsed, lockFailed) && !scriptWithheld,
-		Annotations: scriptsurface.Annotations(inactive),
-	}
+	annotations := scriptsurface.Annotations(inactive)
 	if lockAssumed {
-		res.Annotations = append(res.Annotations, plugin.Annotation{Reason: AnnotationInstallHonoursLock, Detail: lockAssumption})
+		annotations = append(annotations, plugin.Annotation{Reason: AnnotationInstallHonoursLock, Detail: lockAssumption})
 	}
 	if buildAssumed {
-		res.Annotations = append(res.Annotations, plugin.Annotation{Reason: AnnotationBuildOutputInstall, Detail: buildOutputAssumption})
+		annotations = append(annotations, plugin.Annotation{Reason: AnnotationBuildOutputInstall, Detail: buildOutputAssumption})
 	}
-	want := normalizeNPMCoordinate(req.Coordinate)
-	installs := append(all[:len(all):len(all)], copies...)
-	res.Match, res.Found = matchCoordinate(installs, want)
-	if parseFailed && res.Found {
-		res.Match.Version = ""
-		res.Match.Resolved = false
-	}
-	for _, d := range installs {
-		if want != "" && normalizeNPMCoordinate(d.Coordinate) == want {
-			res.Matches = append(res.Matches, d)
-		}
-	}
-	res.MatchesComplete = len(res.Matches) > 0 && lockSetCovers(req.BuildDir, req.Coordinate, parsed, parseFailed) &&
-		!installedCopyPresent(req.BuildDir, want, false)
-	return res, nil
+	return versionRead{
+		all:            all,
+		installs:       append(all[:len(all):len(all)], copies...),
+		parsed:         parsed,
+		part:           part,
+		annotations:    annotations,
+		parseFailed:    parseFailed,
+		lockFailed:     lockFailed,
+		scriptWithheld: scriptWithheld,
+	}, nil
 }
 
 // matchCoordinate selects the Match for the normalized coordinate want across every entry in

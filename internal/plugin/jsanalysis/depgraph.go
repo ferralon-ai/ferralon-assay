@@ -476,7 +476,7 @@ type depParse struct {
 // readDeps reads and parses every readable layout entry from store across GOMAXPROCS workers.
 // It returns when every entry is done or ctx ends, whichever is first: an entry not done by
 // then is marked budget, and a worker still parsing it runs on with its result dropped.
-func readDeps(ctx context.Context, store artifactcache.Store, entries []*depEntry) []depParse {
+func readDeps(ctx context.Context, store artifactcache.Store, installed string, entries []*depEntry) []depParse {
 	out := make([]depParse, len(entries))
 	type result struct {
 		i int
@@ -485,7 +485,7 @@ func readDeps(ctx context.Context, store artifactcache.Store, entries []*depEntr
 	work := make(chan int, len(entries))
 	pending := map[int]bool{}
 	for i, e := range entries {
-		if !e.unreadable {
+		if !e.unreadable || installed != "" && e.noIntegrity {
 			work <- i
 			pending[i] = true
 		}
@@ -497,7 +497,7 @@ func readDeps(ctx context.Context, store artifactcache.Store, entries []*depEntr
 	for range max(1, runtime.GOMAXPROCS(0)) {
 		go func() {
 			for i := range work {
-				results <- result{i, readOneDep(ctx, lim, store, entries[i], &parsed)}
+				results <- result{i, readOneDep(ctx, lim, store, installed, entries[i], &parsed)}
 			}
 		}()
 	}
@@ -516,13 +516,20 @@ func readDeps(ctx context.Context, store artifactcache.Store, entries []*depEntr
 	return out
 }
 
-// readOneDep reads and parses one package. parsed counts the source bytes the run has parsed;
-// a package that would take it past lim.sourceCap is left unparsed, marked capped.
-func readOneDep(ctx context.Context, lim depReadLimits, store artifactcache.Store, e *depEntry, parsed *atomic.Int64) depParse {
+// readOneDep reads and parses one package: from store, or for an entry with no integrity from
+// its installed copy under the build dir installed. parsed counts the source bytes the run has
+// parsed; a package that would take it past lim.sourceCap is left unparsed, marked capped.
+func readOneDep(ctx context.Context, lim depReadLimits, store artifactcache.Store, installed string, e *depEntry, parsed *atomic.Int64) depParse {
 	if ctx.Err() != nil {
 		return depParse{budget: true}
 	}
-	pkg, err := readDepPackage(ctx, store, e)
+	var pkg *depPackage
+	var err error
+	if e.unreadable {
+		pkg, err = readInstalledPackage(ctx, installed, e)
+	} else {
+		pkg, err = readDepPackage(ctx, store, e)
+	}
 	if err != nil {
 		return depParse{err: err, budget: ctx.Err() != nil}
 	}
@@ -614,26 +621,96 @@ func callGraphWithClosure(ctx context.Context, buildDir string, store artifactca
 // callGraphWithOverride is callGraphWithClosure with the inferred script roots the override removes
 // taken out of the entry points the closure starts from, and in strict mode with no clear resting on
 // an assumption the lane infers (loadClosure.strict).
+//
+// A lock entry with no integrity is read from its installed copy (readInstalledPackage) outside
+// strict mode, for findings only. The graph is built twice over one read: the gate build treats
+// every such copy as unread, exactly as with no copy present, and gives the result everything
+// but its edges' surplus; the read build admits the copies, and only its edges are added. A
+// clear needs no path and no limit, so every clear of the result is one of the gate build's, which
+// never saw the copies; an added edge can only add a path.
 func callGraphWithOverride(ctx context.Context, buildDir string, store artifactcache.Store, budget time.Duration, override *plugin.EntryOverride, strict bool) (plugin.CallGraphResult, map[plugin.CallEdge]provenance, *loadClosure, error) {
-	prog, err := loadProgram(buildDir)
+	layout := buildDepLayout(ctx, buildDir)
+	bctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+
+	entries := layout.entries()
+	installed := buildDir
+	if strict {
+		installed = ""
+	}
+	parsed := readDeps(bctx, store, installed, entries)
+	if err := ctx.Err(); err != nil {
+		return plugin.CallGraphResult{}, nil, nil, err
+	}
+	var copies []string
+	for i, e := range entries {
+		if e.unreadable && parsed[i].pkg != nil {
+			copies = append(copies, e.name+"@"+e.version)
+		}
+	}
+
+	gate, lc, whole, err := buildWithDeps(ctx, bctx, buildDir, layout, entries, parsed, override, strict, false)
+	if err != nil || !whole || len(copies) == 0 {
+		return gate.res, gate.prov, lc, err
+	}
+	read, _, whole, err := buildWithDeps(ctx, bctx, buildDir, layout, entries, parsed, override, strict, true)
 	if err != nil {
 		return plugin.CallGraphResult{}, nil, nil, err
+	}
+	if !whole {
+		return gate.res, gate.prov, lc, nil
+	}
+	res := gate.res
+	res.Edges = slices.Clone(res.Edges)
+	have := make(map[plugin.CallEdge]bool, len(res.Edges))
+	for _, e := range res.Edges {
+		have[e] = true
+	}
+	for _, e := range read.res.Edges {
+		if !have[e] {
+			res.Edges = append(res.Edges, e)
+			if p, ok := read.prov[e]; ok {
+				gate.prov[e] = p
+			}
+		}
+	}
+	sortEdges(res.Edges)
+	res.Annotations = append(slices.Clone(res.Annotations), installedCopyAnnotation(copies))
+	return res, gate.prov, lc, nil
+}
+
+// installedCopyAnnotation discloses the installed copies a result's paths may run through.
+func installedCopyAnnotation(copies []string) plugin.Annotation {
+	slices.Sort(copies)
+	named := strings.Join(copies, ", ")
+	if len(copies) > 5 {
+		named = strings.Join(copies[:5], ", ") + fmt.Sprintf(" and %d more", len(copies)-5)
+	}
+	entries := "lock entries record"
+	if len(copies) == 1 {
+		entries = "lock entry records"
+	}
+	return plugin.Annotation{
+		Reason: plugin.AnnotationInstalledCopyUnpinned,
+		Detail: fmt.Sprintf("%d %s no integrity hash (%s), so that code was read from the installed "+
+			"copy in the build tree, which the lockfile does not pin. A reported path may run through "+
+			"that code; no clear rests on it.", len(copies), entries, named),
+	}
+}
+
+// buildWithDeps builds the graph and load closure over the dependency reads parsed. readCopies
+// admits the installed copies of entries with no integrity; otherwise each is unread. whole is
+// false when the build ran out of budget and returned its partial fallback.
+func buildWithDeps(ctx, bctx context.Context, buildDir string, layout *depLayout, entries []*depEntry, parsed []depParse, override *plugin.EntryOverride, strict, readCopies bool) (builtGraph, *loadClosure, bool, error) {
+	prog, err := loadProgram(buildDir)
+	if err != nil {
+		return builtGraph{}, nil, false, err
 	}
 	g := buildGraph(prog)
 	baseFlags := g.flags
 	baseRoots := make([]string, 0, len(g.roots))
 	for r := range g.roots {
 		baseRoots = append(baseRoots, r)
-	}
-
-	layout := buildDepLayout(ctx, buildDir)
-	bctx, cancel := context.WithTimeout(ctx, budget)
-	defer cancel()
-
-	entries := layout.entries()
-	parsed := readDeps(bctx, store, entries)
-	if err := ctx.Err(); err != nil {
-		return plugin.CallGraphResult{}, nil, nil, err
 	}
 
 	lr := newLoadRecord()
@@ -670,7 +747,10 @@ func callGraphWithOverride(ctx context.Context, buildDir string, store artifactc
 	for i, e := range entries {
 		p := parsed[i]
 		switch {
-		case e.unreadable || p.err != nil && !p.budget:
+		case e.unreadable && p.pkg != nil && !readCopies:
+			unread(plugin.PartialReasonInstalledCopyUnpinned, e)
+			continue
+		case e.unreadable && p.pkg == nil || p.err != nil && !p.budget:
 			unread(plugin.PartialReasonUninspectablePackage, e)
 			continue
 		case p.budget || p.capped || p.overran:
@@ -722,14 +802,14 @@ func callGraphWithOverride(ctx context.Context, buildDir string, store artifactc
 	aug := newGraphBuild()
 	if !augment(bctx, prog, firstParty, depFiles, g, aug, lr) {
 		if err := ctx.Err(); err != nil {
-			return plugin.CallGraphResult{}, nil, nil, err
+			return builtGraph{}, nil, false, err
 		}
 		flags := baseFlags
 		flags.toolFailure = true
 		flags.scoped = sortedScoped(lr.merged(dflags, nil).scoped)
 		b := g.built(g.result(callGraphPartiality(prog, flags)), flags.unlisted)
 		b.report(buildDir)
-		return b.res, b.prov, lr.incomplete(entries, "the dependency read ran out of time"), nil
+		return b, lr.incomplete(entries, "the dependency read ran out of time"), false, nil
 	}
 
 	// Everything dependency code declares, as when no closure is known: the graph below is
@@ -797,7 +877,7 @@ func callGraphWithOverride(ctx context.Context, buildDir string, store artifactc
 	}
 	b := g.built(g.result(callGraphPartiality(prog, flags)), unlisted)
 	b.report(buildDir)
-	return b.res, b.prov, lc, nil
+	return b, lc, true, nil
 }
 
 // coverReadPackages retracts the first-party declines that dependency code read into prog

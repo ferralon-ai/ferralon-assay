@@ -853,15 +853,19 @@ func (u *packageUnpack) finish() (*depPackage, error) {
 // readInstalledPackage reads e's installed copy at its install path under buildDir, under the
 // tarball read's caps. The copy is e only when its manifest names e's name and version; one that
 // is absent, a symlink, over a cap, a native addon, or another package or version is
-// errPackageUnread. Links below the root are not followed, and nested node_modules are other
-// entries.
+// errPackageUnread. No link is followed, neither on the install path under buildDir nor inside
+// the copy, and nested node_modules are other entries.
 func readInstalledPackage(ctx context.Context, buildDir string, e *depEntry) (*depPackage, error) {
-	if !e.noIntegrity || !filepath.IsLocal(filepath.FromSlash(e.path)) {
+	rel := filepath.FromSlash(e.path)
+	if !e.noIntegrity || !filepath.IsLocal(rel) {
 		return nil, errPackageUnread
 	}
-	root := filepath.Join(buildDir, filepath.FromSlash(e.path))
-	if fi, err := os.Lstat(root); err != nil || !fi.IsDir() {
-		return nil, errPackageUnread
+	root := buildDir
+	for _, c := range strings.Split(filepath.Clean(rel), string(filepath.Separator)) {
+		root = filepath.Join(root, c)
+		if fi, err := os.Lstat(root); err != nil || !fi.IsDir() {
+			return nil, errPackageUnread
+		}
 	}
 	u := newPackageUnpack(e)
 	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {

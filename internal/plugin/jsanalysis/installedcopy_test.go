@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
@@ -17,6 +19,7 @@ import (
 // the entries that pin one, and the installed copies written under node_modules.
 type copyFixture struct {
 	dir   string
+	blobs map[artifactcache.Ref][]byte
 	store artifactcache.Store
 }
 
@@ -59,7 +62,26 @@ func newCopyFixture(t *testing.T, app string, entries ...copyEntry) copyFixture 
 		t.Fatal(err)
 	}
 	files["package-lock.json"] = string(lock)
-	return copyFixture{dir: writeProgram(t, files), store: artifactcache.NewMemStore(blobs)}
+	return copyFixture{dir: writeProgram(t, files), blobs: blobs, store: artifactcache.NewMemStore(blobs)}
+}
+
+// diskCache writes the pinned tarballs to a dependency cache on disk, as the host hands one over.
+func (f copyFixture) diskCache(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for ref, tgz := range f.blobs {
+		dst, err := artifactcache.CanonicalPath(root, ref.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dst, tgz, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
 }
 
 func (f copyFixture) graph(t *testing.T, strict bool) (plugin.CallGraphResult, *loadClosure) {
@@ -120,6 +142,9 @@ func TestInstalledCopy_Read(t *testing.T) {
 		read   bool
 		// reaches: the pinned tarball's own path, read from the store.
 		reaches bool
+		// unloaded: no load resolves to the entry, so no limit is scoped to it.
+		unloaded bool
+		after    func(t *testing.T, dir string)
 	}{
 		{name: "copy_read", bp: entry(nil, nil, bp), read: true},
 		{name: "no_copy", bp: entry(nil, nil, nil)},
@@ -135,9 +160,23 @@ func TestInstalledCopy_Read(t *testing.T) {
 		{name: "pinned_with_copy", bp: entry(nil, stub, bp)},
 		{name: "pinned_reaches", bp: entry(nil, buildTgz(t, bp), withManifest(`{"name":"body-parser","version":"1.19.0","main":"index.js"}`)), reaches: true},
 		{name: "strict", bp: entry(nil, nil, bp), strict: true},
+		{name: "traversal", bp: func() copyEntry { e := entry(nil, nil, bp); e.path = "node_modules/../../body-parser"; return e }(), unloaded: true},
+		{name: "linked_parent", bp: entry(nil, nil, bp), after: func(t *testing.T, dir string) {
+			moved := filepath.Join(t.TempDir(), "node_modules")
+			if err := os.Rename(filepath.Join(dir, "node_modules"), moved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(moved, filepath.Join(dir, "node_modules")); err != nil {
+				t.Fatal(err)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cg, lc := newCopyFixture(t, bodyParserApp, tc.bp, qsEntry).graph(t, tc.strict)
+			f := newCopyFixture(t, bodyParserApp, tc.bp, qsEntry)
+			if tc.after != nil {
+				tc.after(t, f.dir)
+			}
+			cg, lc := f.graph(t, tc.strict)
 			if got, want := reaches(cg, "qs", "6.7.0"), tc.read || tc.reaches; got != want {
 				t.Errorf("path to qs = %v, want %v", got, want)
 			}
@@ -152,8 +191,8 @@ func TestInstalledCopy_Read(t *testing.T) {
 			if v, ok := tc.bp.lock["version"].(string); ok {
 				purl = makePURL("body-parser", v)
 			}
-			if got := hasScoped(cg.Partiality, plugin.PartialReasonUninspectablePackage, purl); got != (!tc.read && !pinned) {
-				t.Errorf("uninspectable_package limit on body-parser = %v, want %v; got %+v", got, !tc.read && !pinned, cg.Partiality)
+			if got, want := hasScoped(cg.Partiality, plugin.PartialReasonUninspectablePackage, purl), !tc.read && !pinned && !tc.unloaded; got != want {
+				t.Errorf("uninspectable_package limit on body-parser = %v, want %v; got %+v", got, want, cg.Partiality)
 			}
 			if !tc.read {
 				return
@@ -184,6 +223,58 @@ func TestInstalledCopy_Read(t *testing.T) {
 // TestInstalledCopy_NeverRefutes: used declares idle but its installed copy never loads it. Read
 // as pinned code the copy would refute idle; read from an unpinned copy it must not, exactly as
 // when used is not read at all.
+// TestInstalledCopy_StrictSymbols: symbol resolution reads a copy only outside strict mode.
+// body-parser reaches qs.parse only through its installed copy.
+func TestInstalledCopy_StrictSymbols(t *testing.T) {
+	qs := qsPkg("node_modules/qs", "6.7.0")
+	f := newCopyFixture(t, bodyParserApp,
+		copyEntry{path: "node_modules/body-parser", name: "body-parser", version: "1.19.0",
+			lock: map[string]any{"dependencies": map[string]string{"qs": "6.7.0"}}, installed: bodyParserPkg("node_modules/body-parser", "6.7.0").files},
+		copyEntry{path: qs.path, name: qs.name, version: qs.version, tgz: buildTgz(t, qs.files)})
+	cache := f.diskCache(t)
+	for _, strict := range []bool{false, true} {
+		req := qsAdvisory
+		req.BuildDir, req.DependencyCache, req.Strict = f.dir, cache, strict
+		res, err := ResolveDependencySymbols(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(res.Resolved) > 0; got == strict {
+			t.Errorf("strict=%v: resolved %+v, want a resolution only outside strict mode", strict, res.Resolved)
+		}
+	}
+}
+
+func TestReadInstalledPackage_StaysUnderBuild(t *testing.T) {
+	top := t.TempDir()
+	build := filepath.Join(top, "build")
+	for _, d := range []string{filepath.Join(build, "node_modules", "x"), filepath.Join(top, "x")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for name, body := range map[string]string{"package.json": `{"name":"x","version":"1.0.0"}`, "index.js": "exports.a = 1;\n"} {
+			if err := os.WriteFile(filepath.Join(d, name), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name, path string
+		read       bool
+	}{
+		{name: "installed", path: "node_modules/x", read: true},
+		{name: "traversal", path: "node_modules/../../x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &depEntry{path: tc.path, name: "x", version: "1.0.0", purl: "pkg:npm/x@1.0.0", noIntegrity: true}
+			pkg, err := readInstalledPackage(context.Background(), build, e)
+			if got := err == nil && pkg != nil; got != tc.read {
+				t.Errorf("read %s = %v (err %v), want %v", tc.path, got, err, tc.read)
+			}
+		})
+	}
+}
+
 func TestInstalledCopy_NeverRefutes(t *testing.T) {
 	const app = "const used = require('used');\nused.run();\n"
 	idlePkg := closurePkg("idle", nil)
@@ -210,6 +301,75 @@ func TestInstalledCopy_NeverRefutes(t *testing.T) {
 				if got := lc.refutes("pkg:npm/idle@1.0.0"); got != tc.refutes {
 					t.Errorf("strict=%v: refutes idle = %v, want %v; closure %+v", strict, got, tc.refutes, lc)
 				}
+			}
+		})
+	}
+}
+
+// TestInstalledCopy_ReadBuildOutOfBudget: a read build that runs out of budget adds nothing; the
+// result is the gate build's, with no copy's path and no assumption disclosed.
+func TestInstalledCopy_ReadBuildOutOfBudget(t *testing.T) {
+	qs := qsPkg("node_modules/qs", "6.7.0")
+	qsEntry := copyEntry{path: qs.path, name: qs.name, version: qs.version, tgz: buildTgz(t, qs.files)}
+	bp := copyEntry{path: "node_modules/body-parser", name: "body-parser", version: "1.19.0", lock: map[string]any{"dependencies": map[string]string{"qs": "6.7.0"}}, installed: bodyParserPkg("node_modules/body-parser", "6.7.0").files}
+
+	prev := readBuildBudget
+	t.Cleanup(func() { readBuildBudget = prev })
+	readBuildBudget = func(context.Context) context.Context {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		return ctx
+	}
+	cg, _ := newCopyFixture(t, bodyParserApp, bp, qsEntry).graph(t, false)
+	if reaches(cg, "qs", "6.7.0") {
+		t.Error("path to qs from a read build that ran out of budget")
+	}
+	if hasCopyAnnotation(cg) {
+		t.Errorf("installed-copy assumption from a read build that ran out of budget; annotations %+v", cg.Annotations)
+	}
+	if !hasScoped(cg.Partiality, plugin.PartialReasonInstalledCopyUnpinned, "pkg:npm/body-parser@1.19.0") {
+		t.Errorf("no installed_copy_unpinned limit on body-parser; got %+v", cg.Partiality)
+	}
+}
+
+// TestInstalledCopy_EmptyGateGraph: the first-party code only loads y, whose lock entry records
+// no integrity, so every edge comes from y's installed copy. The gate build's graph is empty and
+// not complete, which the host reads as a search that did not run; the result keeps that reading
+// with an unbounded installed_copy_unpinned limit on y, and still reports the copy's edges. z is
+// pinned and loaded by nothing.
+func TestInstalledCopy_EmptyGateGraph(t *testing.T) {
+	const yPURL = "pkg:npm/y@1.0.0"
+	y := copyEntry{path: "node_modules/y", name: "y", version: "1.0.0", installed: map[string]string{
+		"package.json": `{"name":"y","version":"1.0.0","main":"index.js"}`,
+		"index.js":     "function helper(s) { return s; }\nfunction run(s) { return helper(s); }\nrun('x');\nexports.run = run;\n",
+	}}
+	z := copyEntry{path: "node_modules/z", name: "z", version: "1.0.0", tgz: buildTgz(t, map[string]string{
+		"package.json": `{"name":"z","version":"1.0.0","main":"index.js"}`,
+		"index.js":     "module.exports = function z(s) { return s; };\n",
+	})}
+	unbounded := func(p plugin.Partiality) bool {
+		return slices.ContainsFunc(p.Scoped, func(r plugin.ScopedReason) bool {
+			return r.Reason == plugin.PartialReasonInstalledCopyUnpinned && r.Package == yPURL && len(r.Targets) == 0
+		})
+	}
+	for _, tc := range []struct {
+		name      string
+		app       string
+		unbounded bool
+	}{
+		{name: "copy_edges_only", app: "require('y');\n", unbounded: true},
+		{name: "first_party_edges", app: "require('y');\nfunction a() {}\nfunction main() { a(); }\nmain();\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cg, lc := newCopyFixture(t, tc.app, y, z).graph(t, false)
+			if len(cg.Edges) == 0 || !hasCopyAnnotation(cg) {
+				t.Fatalf("the copy's edges are not reported: %d edges, annotations %+v", len(cg.Edges), cg.Annotations)
+			}
+			if got := unbounded(cg.Partiality); got != tc.unbounded {
+				t.Errorf("unbounded installed_copy_unpinned limit on y = %v, want %v; got %+v", got, tc.unbounded, cg.Partiality)
+			}
+			if !lc.refutes("pkg:npm/z@1.0.0") {
+				t.Errorf("the gate closure no longer refutes z: the fixture does not isolate the empty-graph signal; closure %+v", lc)
 			}
 		})
 	}

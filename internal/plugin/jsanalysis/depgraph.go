@@ -623,11 +623,13 @@ func callGraphWithClosure(ctx context.Context, buildDir string, store artifactca
 // an assumption the lane infers (loadClosure.strict).
 //
 // A lock entry with no integrity is read from its installed copy (readInstalledPackage) outside
-// strict mode, for findings only. The graph is built twice over one read: the gate build treats
-// every such copy as unread, exactly as with no copy present, and gives the result everything
-// but its edges' surplus; the read build admits the copies, and only its edges are added. A
-// clear needs no path and no limit, so every clear of the result is one of the gate build's, which
-// never saw the copies; an added edge can only add a path.
+// strict mode, for findings only; a strict build reads no copy. The graph is built twice over one
+// read: the gate build treats every such copy as unread, exactly as with no copy present, and gives
+// the result everything but its edges' surplus; the read build admits the copies, and only its
+// edges are added. Every signal the host withholds a clear on is, on the result, at least as
+// withholding as on the gate build alone: limits, roots and the closure are the gate's, an added
+// edge can only add a path, and a gate graph that is empty while incomplete keeps an unbounded
+// limit in place of its emptiness.
 func callGraphWithOverride(ctx context.Context, buildDir string, store artifactcache.Store, budget time.Duration, override *plugin.EntryOverride, strict bool) (plugin.CallGraphResult, map[plugin.CallEdge]provenance, *loadClosure, error) {
 	prog, err := loadProgram(buildDir)
 	if err != nil {
@@ -646,10 +648,11 @@ func callGraphWithOverride(ctx context.Context, buildDir string, store artifactc
 	if err := ctx.Err(); err != nil {
 		return plugin.CallGraphResult{}, nil, nil, err
 	}
-	var copies []string
+	var copies, copyPurls []string
 	for i, e := range entries {
 		if e.unreadable && parsed[i].pkg != nil {
 			copies = append(copies, e.name+"@"+e.version)
+			copyPurls = append(copyPurls, e.purl)
 		}
 	}
 
@@ -660,7 +663,7 @@ func callGraphWithOverride(ctx context.Context, buildDir string, store artifactc
 	if prog, err = loadProgram(buildDir); err != nil {
 		return plugin.CallGraphResult{}, nil, nil, err
 	}
-	read, _, whole, err := buildWithDeps(ctx, bctx, buildDir, prog, layout, entries, parsed, override, strict, true)
+	read, _, whole, err := buildWithDeps(ctx, readBuildBudget(bctx), buildDir, prog, layout, entries, parsed, override, strict, true)
 	if err != nil {
 		return plugin.CallGraphResult{}, nil, nil, err
 	}
@@ -682,9 +685,21 @@ func callGraphWithOverride(ctx context.Context, buildDir string, store artifactc
 		}
 	}
 	sortEdges(res.Edges)
+	// The host reads an empty graph not called complete as a search that did not run
+	// (trigger.emptyGraphUncalledComplete). Edges the copies add would end that reading, so an
+	// unbounded did-not-run limit per copy keeps every row the gate build withholds withheld.
+	if len(gate.res.Edges) == 0 && !gate.res.Partiality.Complete {
+		res.Partiality.Scoped = slices.Clone(res.Partiality.Scoped)
+		for _, p := range copyPurls {
+			res.Partiality.Scoped = append(res.Partiality.Scoped, plugin.ScopedReason{Reason: plugin.PartialReasonInstalledCopyUnpinned, Package: p})
+		}
+	}
 	res.Annotations = append(slices.Clone(res.Annotations), installedCopyAnnotation(copies))
 	return res, gate.prov, lc, nil
 }
+
+// readBuildBudget is the budget the read build of installed copies runs under; tests replace it.
+var readBuildBudget = func(bctx context.Context) context.Context { return bctx }
 
 // installedCopyAnnotation discloses the installed copies a result's paths may run through.
 func installedCopyAnnotation(copies []string) plugin.Annotation {

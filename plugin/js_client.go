@@ -23,7 +23,10 @@ type jsPlugin struct {
 	metrics     pluginMetrics
 }
 
-var _ LanguagePlugin = (*jsPlugin)(nil)
+var (
+	_ LanguagePlugin  = (*jsPlugin)(nil)
+	_ VersionsBatcher = (*jsPlugin)(nil)
+)
 
 // JSOption configures a jsPlugin during construction.
 type JSOption func(*jsPlugin)
@@ -35,7 +38,8 @@ func WithJSBinaryPath(path string) JSOption {
 }
 
 // WithJSRunCacheDir hands the subprocess a directory, owned by the caller for one scan over one
-// checkout, where it keeps the call graph every advisory's analysis would otherwise rebuild. The
+// checkout, where it keeps the build's analysis products (call graph, symbol index, ingresses, build
+// packages, install surfaces) that every advisory's analysis would otherwise rebuild. The
 // caller removes the directory after the scan. An empty dir turns the cache off, including one the
 // host process's own environment would otherwise pass down.
 func WithJSRunCacheDir(dir string) JSOption {
@@ -112,6 +116,17 @@ func (p *jsPlugin) ResolveDependencyVersions(ctx context.Context, req ResolveVer
 		return DependencyVersionResult{}, fmt.Errorf("plugin: %s response missing version_result payload", OpResolveVersions)
 	}
 	return *resp.VersionResult, nil
+}
+
+func (p *jsPlugin) ResolveDependencyVersionsBatch(ctx context.Context, req ResolveVersionsBatchRequest) (ResolveVersionsBatchResult, error) {
+	resp, err := p.run(ctx, Request{Op: OpResolveVersionsBatch, ResolveVersionsBatch: &req})
+	if err != nil {
+		return ResolveVersionsBatchResult{}, err
+	}
+	if resp.VersionBatch == nil {
+		return ResolveVersionsBatchResult{}, fmt.Errorf("plugin: %s response missing version_batch payload", OpResolveVersionsBatch)
+	}
+	return *resp.VersionBatch, nil
 }
 
 func (p *jsPlugin) CallGraph(ctx context.Context, req CallGraphRequest) (CallGraphResult, error) {

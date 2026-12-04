@@ -32,7 +32,10 @@ type multiPlugin struct {
 	primary LanguagePlugin // answers Language() and serves ops that carry no BuildDir to route on
 }
 
-var _ LanguagePlugin = (*multiPlugin)(nil)
+var (
+	_ LanguagePlugin  = (*multiPlugin)(nil)
+	_ VersionsBatcher = (*multiPlugin)(nil)
+)
 
 // NewMultiPlugin builds a language-routing multiplexer over the given plugins, keyed by
 // each plugin's Language(). The FIRST non-nil plugin is the primary: it answers Language()
@@ -96,6 +99,15 @@ func (m *multiPlugin) ResolveDependencyVersions(ctx context.Context, req Resolve
 		return p.ResolveDependencyVersions(ctx, req)
 	}
 	return DependencyVersionResult{Partiality: Partial(PartialReasonNoPlugin)}, nil
+}
+
+func (m *multiPlugin) ResolveDependencyVersionsBatch(ctx context.Context, req ResolveVersionsBatchRequest) (ResolveVersionsBatchResult, error) {
+	if p, ok := m.forDir(req.BuildDir); ok {
+		if b, ok := p.(VersionsBatcher); ok {
+			return b.ResolveDependencyVersionsBatch(ctx, req)
+		}
+	}
+	return ResolveVersionsBatchResult{}, ErrBatchUnsupported
 }
 
 func (m *multiPlugin) CallGraph(ctx context.Context, req CallGraphRequest) (CallGraphResult, error) {

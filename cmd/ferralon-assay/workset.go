@@ -685,8 +685,9 @@ func confirmByMatch(ctx context.Context, acq *acquired, eco string, resolved, un
 	}
 	var extra []report.Package
 	var notes []report.PartialityNote
+	batch := batchedMatches(ctx, acq, names)
 	for _, name := range names {
-		vr, err := acq.plugin.ResolveDependencyVersions(ctx, plugin.ResolveVersionsRequest{BuildDir: acq.buildDir, Coordinate: name, Strict: acq.strict})
+		vr, err := versionMatch(ctx, acq, batch, name)
 		if err != nil && !named[name] {
 			notes = append(notes, report.PartialityNote{
 				Reason:    reasonWorkSetDependencyUnreadable,
@@ -723,6 +724,35 @@ func confirmByMatch(ctx context.Context, acq *acquired, eco string, resolved, un
 		}
 	}
 	return append(kept, extra...), unresolved, notes
+}
+
+// batchedMatches asks the plugin for every name's Match from one read of the build files, or
+// returns nil when the plugin cannot: it has no batch op (an older binary, another lane), the call
+// failed, or the answer leaves a name out. The caller then asks per name, as it did before the
+// batch existed, so a name's answer and error are the same either way.
+func batchedMatches(ctx context.Context, acq *acquired, names []string) map[string]plugin.DependencyVersionMatch {
+	b, ok := acq.plugin.(plugin.VersionsBatcher)
+	if !ok || len(names) == 0 {
+		return nil
+	}
+	res, err := b.ResolveDependencyVersionsBatch(ctx, plugin.ResolveVersionsBatchRequest{BuildDir: acq.buildDir, Coordinates: names, Strict: acq.strict})
+	if err != nil {
+		return nil
+	}
+	for _, name := range names {
+		if _, ok := res.Matches[name]; !ok {
+			return nil
+		}
+	}
+	return res.Matches
+}
+
+// versionMatch is name's Found and Match: from batch when it holds them, else from a call of its own.
+func versionMatch(ctx context.Context, acq *acquired, batch map[string]plugin.DependencyVersionMatch, name string) (plugin.DependencyVersionResult, error) {
+	if m, ok := batch[name]; ok {
+		return plugin.DependencyVersionResult{Found: m.Found, Match: m.Match}, nil
+	}
+	return acq.plugin.ResolveDependencyVersions(ctx, plugin.ResolveVersionsRequest{BuildDir: acq.buildDir, Coordinate: name, Strict: acq.strict})
 }
 
 // versionlessPURL renders a dependency coordinate as the versionless PURL a PartialityNote's Package

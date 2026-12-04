@@ -42,8 +42,16 @@ func isSourceExt(ext string) bool {
 //   - A file that cannot be read degrades Partiality to declared-partial
 //     (PartialReasonToolFailure). The result NEVER renders an unknown as a complete
 //     index.
-func IndexSymbols(_ context.Context, req plugin.IndexSymbolsRequest) (plugin.SymbolIndexResult, error) {
-	prog, err := loadProgram(req.BuildDir)
+//
+// The index depends on the build alone, so it is computed once per scan through the run cache.
+func IndexSymbols(ctx context.Context, req plugin.IndexSymbolsRequest) (plugin.SymbolIndexResult, error) {
+	return runCachedJSON(ctx, "index", []string{req.BuildDir}, func() (plugin.SymbolIndexResult, error) {
+		return indexSymbols(req.BuildDir)
+	})
+}
+
+func indexSymbols(buildDir string) (plugin.SymbolIndexResult, error) {
+	prog, err := loadProgram(buildDir)
 	if err != nil {
 		return plugin.SymbolIndexResult{}, err
 	}

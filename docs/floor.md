@@ -16,6 +16,17 @@ comparison. A fixture passes when its scan is complete, every advisory it carrie
 every finding meets its floor. A worse verdict is a regression (exit 1); a scan that failed, was cut
 short or left an advisory unassessed is incomplete (exit 2).
 
+Each `floorcheck run` writes `summary.json` and `summary.md` beside the fixtures' observations.
+`summary.json` gives each fixture's outcome, its expectation counts and `reachable_grades`: the
+fixture report's `reachable_candidate` rows (`reachable`), and how many of them are graded
+`attacker_tainted`, `control_flow_only`, or carry no grade (`other`). `reachable_grades` is `null`
+when the fixture left no readable `report.json`. `floor.yml`'s summary job merges every fixture's
+`summary.json` into the job summary. When at least one fixture has grades, the job summary shows
+**Reachable rows by grade** below the fixture table: one row per fixture, with `—` for a fixture
+that has no grades. A zero under `attacker_tainted`
+means that grade fired on no row of the fixture. The grades are counts only: they never change an
+outcome or the run's result.
+
 The sections below describe `floorcheck check`, which compares a scan's `report.json` with a demo
 repository listed in `floor/targets.json` and its ledger in `floor/expect/`. `floor.yml` does not
 run it.
@@ -31,6 +42,7 @@ schema, `Validate`) and fails the repository for any of these reasons:
 | `ungrounded_disqualified` | A `disqualified` finding whose basis is something other than a version, symbol or intake basis. |
 | `path_outside_module` | A Go `reachable_candidate` finding whose `call_path` has no frame under the finding's own module path, so the path belongs to another package instance (another major version of the module). Standard-library rows, rows with no package and rows with no recorded frames are exempt. One failure per row, naming it. |
 | `scan_truncated` | The scan hit its time limit (a `scan_cut_short` limit on the report), so some advisories weren't assessed. |
+| `advisory_capped` | The scan stopped one or more advisories at the per-advisory time limit (`advisory_time_limit` rows, or that note on the report), so those advisories have no verdict. Names each capped row. |
 | `ledger_mismatch` | A showcase target's pinned scan differs from its ledger (`floor/expect/<name>.yaml`) by a missing, extra or changed row, by a reviewed row whose `bound_to` inputs are not the scan's, or the ledger's header is not the pinned scope, or the ledger breaks its own rules (a featured row that is not fully reviewed). See [The showcase lane](#the-showcase-lane). |
 | `incomplete_scan` | A showcase scan that did not see the whole build: see [Incomplete scans](#incomplete-scans). |
 | `scan_failed` | The scanner exited non-zero, or the scan step failed, was stopped or never ran. A report the scan still published is checked too. |
@@ -392,6 +404,12 @@ The job summary (and `floor-summary.md` in the artifact) starts with **PASS** or
 - **By repo**: one row per target. The columns are the Assay commit the scanner was built from, the
   corpus policy, verdict counts, the qualified alias sets, the three most common `undetermined_reason` codes, whether the
   scan was truncated, how long the scan took, and the result.
+- **Reachable rows by grade**: one row per target: how many `reachable_candidate` rows the report has,
+  and how many of them are graded `attacker_tainted`, `control_flow_only` or carry no grade (`Other`).
+  A zero under `attacker_tainted` means the grade fired on no row of that repository. It is a count only:
+  it never changes a verdict, a floor bound or the run's result. `floor-summary.json` carries it per
+  repo as `reachable_grades` (`null` when the repo has no readable report). The nightly fixture run
+  reports the same tally per fixture: see [The floor run](#the-floor-run).
 - **Failures**: each failure kind with its details and the offending finding ids (advisory id and
   package).
 - **Showcase lane**: per scan (pinned and floating): corpus release, Go version, duration, peak memory,
@@ -476,6 +494,7 @@ table, so a misspelt id fails the tests.
 | `JAVA-FIRST-PARTY-BYTECODE-ABSENT` | java | this tally, named after `first_party_bytecode_absent`; not a matrix id |
 | `PYTHON-DYNAMIC-IMPORT-RUNWIDE` | python | matrix, `python.md` |
 | `PYTHON-NO-CLEAR-PRODUCER` | python | matrix, `python.md` (structural) |
+| `ADVISORY-TIME-LIMIT` | any | this tally, for `advisory_time_limit`; not a matrix id |
 | `SCAN-CUT-SHORT` | any | this tally, for `scan_cut_short`; not a matrix id |
 
 ### Adding a mapping

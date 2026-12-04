@@ -150,6 +150,8 @@ func UndeterminedDetail(reason string) string {
 		return "a path reaches this advisory's vulnerable code, but only through an interface call into a type the build makes into an interface value only behind a branch on a struct field no code in the build sets, so no verdict was established for it"
 	case ReasonScanCutShort:
 		return "the scan stopped before this advisory was assessed, so no verdict was established"
+	case ReasonAdvisoryTimeLimit:
+		return "this advisory's analysis ran past the per-advisory time limit and was stopped, so no verdict was established; a later run assesses it again"
 	case ReasonDependencyNotFetched:
 		return "the run that last assessed this advisory did not read all the dependency code its lockfile pins, so the verdict it reached is not kept and no verdict was established; a run that reads that code assesses the advisory again"
 	case ReasonUnspecifiedLimit:

@@ -237,9 +237,17 @@ func AssessStages(opts ...AssessOption) []Stage {
 	}
 	return append(stages,
 		symbolMapping{plugin: cfg.Plugin, skipDisqualified: cfg.SkipDisqualifiedAnalysis, deps: cfg.DependencyAcquisition},
-		reachabilityIngress{plugin: cfg.Plugin, subjectToolchain: cfg.SubjectToolchainReachability, skipDisqualified: cfg.SkipDisqualifiedAnalysis, deps: cfg.DependencyAcquisition, libraryEntrypoints: cfg.LibraryEntrypoints, entrypoints: cfg.Entrypoints, strict: cfg.Strict},
+		cfg.reachabilityStage(),
 		exposureFootprintStage{},
 	)
+}
+
+// reachabilityStage is the reachability_ingress stage cfg configures. The warms and AssessStages
+// share this constructor, so the entry points and override a warm reads cannot drift from the ones
+// an advisory's stage hands the lane.
+func (cfg *AssessConfig) reachabilityStage() reachabilityIngress {
+	return reachabilityIngress{plugin: cfg.Plugin, subjectToolchain: cfg.SubjectToolchainReachability, skipDisqualified: cfg.SkipDisqualifiedAnalysis, deps: cfg.DependencyAcquisition,
+		libraryEntrypoints: cfg.LibraryEntrypoints, entrypoints: cfg.Entrypoints, strict: cfg.Strict}
 }
 
 // SplitAssessStages is AssessStages cut after disqualification_discovery: settle holds the stages

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -45,11 +46,14 @@ type Meta struct {
 
 // Failure kinds. Every kind fails the repository and so the run.
 const (
-	KindNoResult       = "no_result"
-	KindScanFailed     = "scan_failed"
-	KindNoReport       = "no_report"
-	KindMalformed      = "malformed_report"
-	KindTruncated      = "scan_truncated"
+	KindNoResult   = "no_result"
+	KindScanFailed = "scan_failed"
+	KindNoReport   = "no_report"
+	KindMalformed  = "malformed_report"
+	KindTruncated  = "scan_truncated"
+	// KindCapped is a scan that stopped an advisory at the per-advisory time limit, so that advisory
+	// has no verdict, as a truncated scan's unassessed ones have none.
+	KindCapped         = "advisory_capped"
 	KindUngroundedNE   = "ungrounded_not_exploitable"
 	KindUngroundedDisq = "ungrounded_disqualified"
 	KindPathOutside    = "path_outside_module"
@@ -88,6 +92,10 @@ type RepoResult struct {
 	// Verdicts counts the report's findings per verdict; every verdict is present, zero included.
 	// Nil when there is no readable report.
 	Verdicts map[report.Verdict]int `json:"verdicts"`
+	// Grades is the reachability-grade distribution over the report's reachable rows
+	// (reachable_candidate findings), so a grade that fires on no row is a visible zero. Nil when
+	// there is no readable report. It is reported only: it never moves a verdict or the result.
+	Grades *GradeCounts `json:"reachable_grades"`
 	// TopUndetermined is the most frequent undetermined_reason codes, at most topReasons of them.
 	TopUndetermined []ReasonCount `json:"top_undetermined_reasons"`
 	ScanTruncated   bool          `json:"scan_truncated"`
@@ -245,6 +253,7 @@ func assessReport(res *RepoResult, r report.Report) {
 	for _, v := range verdictOrder {
 		res.Verdicts[v] = 0
 	}
+	res.Grades = gradeCounts(r.Advisories)
 	reasons := map[string]int{}
 	var ungroundedNE, ungroundedDisq []string
 	for _, f := range r.Advisories {
@@ -297,6 +306,31 @@ func assessReport(res *RepoResult, r report.Report) {
 			break
 		}
 	}
+	if f, ok := cappedFailure(r); ok {
+		res.Failures = append(res.Failures, f)
+	}
+}
+
+// cappedFailure is the failure for a report holding advisories the per-advisory time limit stopped:
+// rows whose reason is advisory_time_limit, or the run-wide note that says the run has some.
+func cappedFailure(r report.Report) (Failure, bool) {
+	var capped []string
+	for _, f := range r.Advisories {
+		if f.UndeterminedReason == report.ReasonAdvisoryTimeLimit {
+			capped = append(capped, findingLabel(f))
+		}
+	}
+	noted := slices.ContainsFunc(r.Partiality, func(n report.PartialityNote) bool {
+		return n.Reason == report.ReasonAdvisoryTimeLimit
+	})
+	if len(capped) == 0 && !noted {
+		return Failure{}, false
+	}
+	detail := fmt.Sprintf("%d advisories ran past the per-advisory time limit and have no verdict", len(capped))
+	if len(capped) == 0 {
+		detail = "the report notes advisories that ran past the per-advisory time limit, but no row names one"
+	}
+	return Failure{Kind: KindCapped, Detail: detail, Findings: capped}, true
 }
 
 // topReasonCounts returns the n most frequent reasons, most frequent first, ties by name.

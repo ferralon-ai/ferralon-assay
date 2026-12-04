@@ -17,8 +17,16 @@ import (
 // can connect an ingress to a reachable sink. An inline handler's id is its synthetic
 // frame (anonHandlerFunc, from its position in the file). A missing build dir is a
 // hard error (inv.4).
-func FindIngresses(_ context.Context, req plugin.FindIngressesRequest) (plugin.IngressResult, error) {
-	prog, err := loadProgram(req.BuildDir)
+//
+// The ingresses depend on the build alone, so they are computed once per scan through the run cache.
+func FindIngresses(ctx context.Context, req plugin.FindIngressesRequest) (plugin.IngressResult, error) {
+	return runCachedJSON(ctx, "ingresses", []string{req.BuildDir}, func() (plugin.IngressResult, error) {
+		return findIngresses(req.BuildDir)
+	})
+}
+
+func findIngresses(buildDir string) (plugin.IngressResult, error) {
+	prog, err := loadProgram(buildDir)
 	if err != nil {
 		return plugin.IngressResult{}, err
 	}

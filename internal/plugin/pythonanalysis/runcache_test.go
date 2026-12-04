@@ -240,7 +240,7 @@ func TestRunCacheKeysCoverEveryRequestField(t *testing.T) {
 		{"reachability", plugin.ReachabilityRequest{}, []string{"BuildDir", "Strict", "Symbols"},
 			[]string{"DependencyCache", "EntryOverride", "GoToolchain", "GoToolchainFloor", "GoWork", "LibraryEntrypoints", "MatchOnly", "MatchOutsideToolchain", "Package", "TargetEnv", "VulnID"}, nil},
 		{"resolve symbols", plugin.ResolveSymbolsRequest{}, []string{"AdvisorySymbols", "BuildDir", "PURL"},
-			[]string{"DependencyCache", "GoWork", "Package", "PackageVersions", "TargetEnv", "VulnID"}, nil},
+			[]string{"DependencyCache", "GoWork", "Package", "PackageVersions", "Strict", "TargetEnv", "VulnID"}, nil},
 		{"call graph", plugin.CallGraphRequest{}, []string{"BuildDir"}, []string{"Algorithm", "DependencyCache", "GoWork"}, []string{"Strict"}},
 		{"find ingresses", plugin.FindIngressesRequest{}, []string{"BuildDir"}, []string{"GoWork"}, nil},
 		{"index symbols", plugin.IndexSymbolsRequest{}, []string{"BuildDir"}, []string{"GoWork"}, nil},

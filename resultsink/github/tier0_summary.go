@@ -594,6 +594,8 @@ func assumptionLine(n report.PartialityNote) string {
 	switch {
 	case n.Reason == plugin.AnnotationInstallSurfaceInactive && n.Path != "":
 		line = fmt.Sprintf("Install commands were found at %s, which nothing in the build was found to run; the verdicts assume they are not active.", mdCode(n.Path))
+	case n.Reason == plugin.AnnotationInstalledCopyUnpinned:
+		line = "Packages the lockfile records with no integrity hash were read from their installed copies in the build tree, which the lockfile does not pin; a reported path may run through that code, and no verdict is cleared on it."
 	case n.Path != "":
 		line = fmt.Sprintf("The verdicts rest on an assumption (%s at %s).", mdCode(n.Reason), mdCode(n.Path))
 	default:

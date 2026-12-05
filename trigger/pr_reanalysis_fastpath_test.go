@@ -146,7 +146,7 @@ func TestInheritFastPath_AssessedAdvisories(t *testing.T) {
 	}
 
 	// A scan_cut_short row is no row: its advisory is assessed like one the baseline never held.
-	cut := &report.Report{Advisories: []report.AdvisoryFinding{cutShortFinding(wiringAdvisory)}}
+	cut := &report.Report{Advisories: []report.AdvisoryFinding{cutShortFinding(wiringAdvisory, nil)}}
 	if got := unrowedAdvisories(cut, []assessment.VulnRef{wiringAdvisory}); !slices.Equal(got, []assessment.VulnRef{wiringAdvisory}) {
 		t.Errorf("unrowed = %+v, want %s: a cut row stands for nothing", got, wiringAdvisory.ID)
 	}

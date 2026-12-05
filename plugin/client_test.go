@@ -8,8 +8,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ferralon-ai/ferralon-assay/buildgraph"
 )
 
 // These hermetic tests exercise the exec + newline-JSON/stdio transport WITHOUT the real
@@ -93,6 +96,16 @@ func TestHelperProcess(t *testing.T) {
 				},
 			},
 		}
+	case "credentials":
+		for _, k := range buildgraph.CredentialEnv() {
+			if _, ok := os.LookupEnv(k); ok {
+				resp.Error += k + " "
+			}
+		}
+		if os.Getenv("KEEP_ME") != "1" {
+			resp.Error += "KEEP_ME-missing"
+		}
+		resp.SymbolIndex = &SymbolIndexResult{Partiality: Complete()}
 	case "badproto":
 		resp.Protocol = "tegron.plugin.vBOGUS"
 		resp.SymbolIndex = &SymbolIndexResult{Partiality: Complete()}
@@ -187,9 +200,9 @@ func TestWithRunCacheDir(t *testing.T) {
 		opts    []Option
 		wantEnv []string
 	}{
-		{name: "no option", wantEnv: []string{"ASSAY_GO_RUN_CACHE_DIR="}},
-		{name: "dir set", opts: []Option{WithRunCacheDir("/tmp/run-cache")}, wantEnv: []string{"ASSAY_GO_RUN_CACHE_DIR=", "ASSAY_GO_RUN_CACHE_DIR=/tmp/run-cache"}},
-		{name: "empty dir", opts: []Option{WithRunCacheDir("")}, wantEnv: []string{"ASSAY_GO_RUN_CACHE_DIR=", "ASSAY_GO_RUN_CACHE_DIR="}},
+		{name: "no option", wantEnv: []string{"ASSAY_GO_RUN_CACHE_DIR=", "ASSAY_GO_LOCK_WAIT_MARKER="}},
+		{name: "dir set", opts: []Option{WithRunCacheDir("/tmp/run-cache")}, wantEnv: []string{"ASSAY_GO_RUN_CACHE_DIR=", "ASSAY_GO_LOCK_WAIT_MARKER=", "ASSAY_GO_RUN_CACHE_DIR=/tmp/run-cache"}},
+		{name: "empty dir", opts: []Option{WithRunCacheDir("")}, wantEnv: []string{"ASSAY_GO_RUN_CACHE_DIR=", "ASSAY_GO_LOCK_WAIT_MARKER=", "ASSAY_GO_RUN_CACHE_DIR="}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -199,6 +212,37 @@ func TestWithRunCacheDir(t *testing.T) {
 			}
 			if got := p.(*goPlugin).env; !reflect.DeepEqual(got, tt.wantEnv) {
 				t.Errorf("env = %q, want %q", got, tt.wantEnv)
+			}
+		})
+	}
+}
+
+// TestWithLockWaitMarker pins that the lock-wait marker a call's context carries reaches that
+// call's subprocess, last, under the name cmd/assay-plugin-go reads, that a call without one leaves
+// it empty, and that adding it to one call leaves the plugin's own environment as it was.
+func TestWithLockWaitMarker(t *testing.T) {
+	p, err := NewGoPlugin(WithBinaryPath("/bin/true"), WithRunCacheDir("/tmp/run-cache"))
+	if err != nil {
+		t.Fatalf("NewGoPlugin: %v", err)
+	}
+	gp := p.(*goPlugin)
+	base := []string{"ASSAY_GO_RUN_CACHE_DIR=", "ASSAY_GO_LOCK_WAIT_MARKER=", "ASSAY_GO_RUN_CACHE_DIR=/tmp/run-cache"}
+	tests := []struct {
+		name    string
+		ctx     context.Context
+		wantEnv []string
+	}{
+		{name: "no marker", ctx: context.Background(), wantEnv: base},
+		{name: "empty marker", ctx: WithLockWaitMarker(context.Background(), ""), wantEnv: base},
+		{name: "marker", ctx: WithLockWaitMarker(context.Background(), "/tmp/m"), wantEnv: append(slices.Clone(base), "ASSAY_GO_LOCK_WAIT_MARKER=/tmp/m")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := gp.callEnv(tt.ctx); !reflect.DeepEqual(got, tt.wantEnv) {
+				t.Errorf("call env = %q, want %q", got, tt.wantEnv)
+			}
+			if !reflect.DeepEqual(gp.env, base) {
+				t.Errorf("plugin env = %q after the call, want %q", gp.env, base)
 			}
 		})
 	}
@@ -312,5 +356,17 @@ func TestConstructorsDiscoverBinaryName(t *testing.T) {
 				t.Errorf("Language() = %q, want %q", got, tc.language)
 			}
 		})
+	}
+}
+
+func TestPluginSubprocessStripsCredentials(t *testing.T) {
+	for _, k := range buildgraph.CredentialEnv() {
+		t.Setenv(k, "secret")
+	}
+	t.Setenv("KEEP_ME", "1")
+	p := newHelperPlugin(t, "credentials")
+	// The helper reports any credential it can see as an error; a clean child answers without one.
+	if _, err := p.IndexSymbols(context.Background(), IndexSymbolsRequest{BuildDir: "/x"}); err != nil {
+		t.Fatalf("subprocess saw: %v", err)
 	}
 }

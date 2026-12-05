@@ -16,6 +16,17 @@ comparison. A fixture passes when its scan is complete, every advisory it carrie
 every finding meets its floor. A worse verdict is a regression (exit 1); a scan that failed, was cut
 short or left an advisory unassessed is incomplete (exit 2).
 
+Each `floorcheck run` writes `summary.json` and `summary.md` beside the fixtures' observations.
+`summary.json` gives each fixture's outcome, its expectation counts and `reachable_grades`: the
+fixture report's `reachable_candidate` rows (`reachable`), and how many of them are graded
+`attacker_tainted`, `control_flow_only`, or carry no grade (`other`). `reachable_grades` is `null`
+when the fixture left no readable `report.json`. `floor.yml`'s summary job merges every fixture's
+`summary.json` into the job summary. When at least one fixture has grades, the job summary shows
+**Reachable rows by grade** below the fixture table: one row per fixture, with `—` for a fixture
+that has no grades. A zero under `attacker_tainted`
+means that grade fired on no row of the fixture. The grades are counts only: they never change an
+outcome or the run's result.
+
 The sections below describe `floorcheck check`, which compares a scan's `report.json` with a demo
 repository listed in `floor/targets.json` and its ledger in `floor/expect/`. `floor.yml` does not
 run it.
@@ -28,9 +39,10 @@ schema, `Validate`) and fails the repository for any of these reasons:
 | Kind | Meaning |
 |---|---|
 | `ungrounded_not_exploitable` | A `not_exploitable` finding whose `evidence.basis` is empty or isn't one of `version_not_in_affected_range`, `vulnerable_symbol_absent`, `vulnerable_symbol_unreachable` or `static_refutation`. |
-| `ungrounded_disqualified` | A `disqualified` finding whose basis is something other than a version, symbol or intake basis. |
+| `ungrounded_disqualified` | A `disqualified` finding whose basis is something other than a version, symbol or intake basis, or that has no basis and isn't an intake disqualification (see below). |
 | `path_outside_module` | A Go `reachable_candidate` finding whose `call_path` has no frame under the finding's own module path, so the path belongs to another package instance (another major version of the module). Standard-library rows, rows with no package and rows with no recorded frames are exempt. One failure per row, naming it. |
 | `scan_truncated` | The scan hit its time limit (a `scan_cut_short` limit on the report), so some advisories weren't assessed. |
+| `advisory_capped` | The scan stopped one or more advisories at the per-advisory time limit (`advisory_time_limit` rows, or that note on the report), so those advisories have no verdict. Names each capped row. |
 | `ledger_mismatch` | A showcase target's pinned scan differs from its ledger (`floor/expect/<name>.yaml`) by a missing, extra or changed row, by a reviewed row whose `bound_to` inputs are not the scan's, or the ledger's header is not the pinned scope, or the ledger breaks its own rules (a featured row that is not fully reviewed). See [The showcase lane](#the-showcase-lane). |
 | `incomplete_scan` | A showcase scan that did not see the whole build: see [Incomplete scans](#incomplete-scans). |
 | `scan_failed` | The scanner exited non-zero, or the scan step failed, was stopped or never ran. A report the scan still published is checked too. |
@@ -46,9 +58,17 @@ grounds. `evidence.detail` is human-readable text, not grounds.
 **`disqualified` findings.** On the version or symbol axis, the report carries that axis's basis
 (`trigger/assess.go`, `disqualBasis`), and floorcheck checks it. An intake disqualification
 carries its own basis, `advisory_ecosystem_mismatch` or `no_manifest_entry`, which says why the
-row is disqualified. No comparison was made, so there is nothing to check. (Reports written before
-this change carry no basis on these rows, which floorcheck treats the same way.) These findings are counted as unverifiable in the summary but
-don't fail the repository.
+row is disqualified. No comparison was made, so there is nothing to check. These findings are
+counted as unverifiable in the summary but don't fail the repository.
+
+Scanners through v0.6.0 wrote intake disqualifications with no basis and the grounds only in
+`evidence.detail`. An empty-basis `disqualified` counts as an intake disqualification only when its
+detail is one of the scanner's fixed intake lines (`report.DisqualBasisFromDetail`); reading the
+report restores its intake basis, and it is counted as unverifiable like any other. Any other
+`disqualified` with no basis names no grounds, including the scanner's catch-all row for a reason
+code it doesn't recognise ("disqualified on an axis that is neither a version nor a symbol
+comparison…"). `Validate` rejects such a report, so the repository fails as `malformed_report`;
+floorcheck's own grounds check would fail the row as `ungrounded_disqualified`.
 
 `undetermined` never fails a repository. It is the honest result when nothing was established, and
 the summary counts it and lists its most common `undetermined_reason` codes.
@@ -386,12 +406,17 @@ The job summary (and `floor-summary.md` in the artifact) starts with **PASS** or
 - **By language**: the number of targets per language across both lanes, how many passed, and the
   qualified findings (`reachable_candidate`, `malicious_package_present`) on each lane, counted
   once per alias set per repository, so a finding filed under PYSEC, CVE and GHSA ids counts once.
-  A language marked **no target** has no demo repository yet. Today that is `kotlin`, `dotnet`,
-  `cfamily` and `rust`.
-  There is no .NET, Kotlin or Rust target today.
+  A language marked **no target** has no demo repository yet. Today that is Kotlin, .NET, C/C++
+  and Rust.
 - **By repo**: one row per target. The columns are the Assay commit the scanner was built from, the
   corpus policy, verdict counts, the qualified alias sets, the three most common `undetermined_reason` codes, whether the
   scan was truncated, how long the scan took, and the result.
+- **Reachable rows by grade**: one row per target: how many `reachable_candidate` rows the report has,
+  and how many of them are graded `attacker_tainted`, `control_flow_only` or carry no grade (`Other`).
+  A zero under `attacker_tainted` means the grade fired on no row of that repository. It is a count only:
+  it never changes a verdict, a floor bound or the run's result. `floor-summary.json` carries it per
+  repo as `reachable_grades` (`null` when the repo has no readable report). The nightly fixture run
+  reports the same tally per fixture: see [The floor run](#the-floor-run).
 - **Failures**: each failure kind with its details and the offending finding ids (advisory id and
   package).
 - **Showcase lane**: per scan (pinned and floating): corpus release, Go version, duration, peak memory,
@@ -476,6 +501,7 @@ table, so a misspelt id fails the tests.
 | `JAVA-FIRST-PARTY-BYTECODE-ABSENT` | java | this tally, named after `first_party_bytecode_absent`; not a matrix id |
 | `PYTHON-DYNAMIC-IMPORT-RUNWIDE` | python | matrix, `python.md` |
 | `PYTHON-NO-CLEAR-PRODUCER` | python | matrix, `python.md` (structural) |
+| `ADVISORY-TIME-LIMIT` | any | this tally, for `advisory_time_limit`; not a matrix id |
 | `SCAN-CUT-SHORT` | any | this tally, for `scan_cut_short`; not a matrix id |
 
 ### Adding a mapping

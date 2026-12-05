@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -45,11 +46,14 @@ type Meta struct {
 
 // Failure kinds. Every kind fails the repository and so the run.
 const (
-	KindNoResult       = "no_result"
-	KindScanFailed     = "scan_failed"
-	KindNoReport       = "no_report"
-	KindMalformed      = "malformed_report"
-	KindTruncated      = "scan_truncated"
+	KindNoResult   = "no_result"
+	KindScanFailed = "scan_failed"
+	KindNoReport   = "no_report"
+	KindMalformed  = "malformed_report"
+	KindTruncated  = "scan_truncated"
+	// KindCapped is a scan that stopped an advisory at the per-advisory time limit, so that advisory
+	// has no verdict, as a truncated scan's unassessed ones have none.
+	KindCapped         = "advisory_capped"
 	KindUngroundedNE   = "ungrounded_not_exploitable"
 	KindUngroundedDisq = "ungrounded_disqualified"
 	KindPathOutside    = "path_outside_module"
@@ -88,6 +92,10 @@ type RepoResult struct {
 	// Verdicts counts the report's findings per verdict; every verdict is present, zero included.
 	// Nil when there is no readable report.
 	Verdicts map[report.Verdict]int `json:"verdicts"`
+	// Grades is the reachability-grade distribution over the report's reachable rows
+	// (reachable_candidate findings), so a grade that fires on no row is a visible zero. Nil when
+	// there is no readable report. It is reported only: it never moves a verdict or the result.
+	Grades *GradeCounts `json:"reachable_grades"`
 	// TopUndetermined is the most frequent undetermined_reason codes, at most topReasons of them.
 	TopUndetermined []ReasonCount `json:"top_undetermined_reasons"`
 	ScanTruncated   bool          `json:"scan_truncated"`
@@ -95,9 +103,9 @@ type RepoResult struct {
 	// alias set: a finding filed under several ids (PYSEC, CVE, GHSA) counts once. Each entry is
 	// the set's ids, sorted, joined by " / ".
 	Qualified []string `json:"qualified,omitempty"`
-	// Unverifiable names the disqualified findings whose report carries no version or symbol basis
-	// to check. They are counted, never failed: an intake disqualification records that no
-	// comparison was made.
+	// Unverifiable names the intake disqualifications: disqualified findings with an intake basis,
+	// or no basis and an intake detail line, so no version or symbol basis to check. They are
+	// counted, never failed: an intake disqualification records that no comparison was made.
 	Unverifiable []string  `json:"unverifiable,omitempty"`
 	Pass         bool      `json:"pass"`
 	Failures     []Failure `json:"failures,omitempty"`
@@ -139,7 +147,7 @@ const (
 	groundsPresent
 	// groundsMissing: a refutation with no basis, or a basis that cannot ground its verdict.
 	groundsMissing
-	// groundsUnverifiable: a disqualification whose report records no version or symbol basis.
+	// groundsUnverifiable: an intake disqualification, which records that no comparison ran.
 	groundsUnverifiable
 )
 
@@ -151,8 +159,16 @@ const (
 //   - not_exploitable needs one of the four refutation bases (verdict.NonExploitableBasis).
 //   - disqualified on the version or symbol axis carries that axis's basis
 //     (version_not_in_affected_range, vulnerable_symbol_absent); one with an intake basis
-//     (advisory_ecosystem_mismatch, no_manifest_entry), or none in an older report, made no
-//     comparison and has nothing to check; any other basis cannot ground a disqualification.
+//     (advisory_ecosystem_mismatch, no_manifest_entry) made no comparison and has nothing to
+//     check; any other basis cannot ground a disqualification.
+//   - disqualified with no basis is unverifiable only when its detail is one of the scanner's
+//     intake lines (report.DisqualBasisFromDetail), which is how scanners through v0.6.0 wrote an
+//     intake disqualification. Any other empty-basis disqualification, the scanner's catch-all
+//     for a reason code it does not recognise included, names no grounds and is missing them.
+//
+// Through decodeReport an empty basis never reaches here: report.Upgrade restores the intake basis
+// from an intake line, and Validate rejects every other empty-basis disqualification, so the
+// repository fails as malformed_report. The empty-basis arm keeps groundsOf right on its own.
 func groundsOf(f report.AdvisoryFinding) grounds {
 	switch f.Verdict {
 	case report.VerdictNotExploitable:
@@ -167,10 +183,15 @@ func groundsOf(f report.AdvisoryFinding) grounds {
 		switch f.Evidence.Basis {
 		case verdict.BasisVersionNotAffected, verdict.BasisSymbolAbsent:
 			return groundsPresent
-		case verdict.BasisNone, verdict.BasisAdvisoryEcosystemMismatch, verdict.BasisNoManifestEntry:
-			// No basis (an older report) or an intake basis: no comparison ran, so there is
-			// nothing to check.
+		case verdict.BasisAdvisoryEcosystemMismatch, verdict.BasisNoManifestEntry:
+			// An intake basis: no comparison ran, so there is nothing to check.
 			return groundsUnverifiable
+		case verdict.BasisNone:
+			// Only an intake line marks an empty basis as an intake disqualification.
+			if report.DisqualBasisFromDetail(f.Evidence.Detail).IsIntake() {
+				return groundsUnverifiable
+			}
+			return groundsMissing
 		default:
 			return groundsMissing
 		}
@@ -245,6 +266,7 @@ func assessReport(res *RepoResult, r report.Report) {
 	for _, v := range verdictOrder {
 		res.Verdicts[v] = 0
 	}
+	res.Grades = gradeCounts(r.Advisories)
 	reasons := map[string]int{}
 	var ungroundedNE, ungroundedDisq []string
 	for _, f := range r.Advisories {
@@ -297,6 +319,31 @@ func assessReport(res *RepoResult, r report.Report) {
 			break
 		}
 	}
+	if f, ok := cappedFailure(r); ok {
+		res.Failures = append(res.Failures, f)
+	}
+}
+
+// cappedFailure is the failure for a report holding advisories the per-advisory time limit stopped:
+// rows whose reason is advisory_time_limit, or the run-wide note that says the run has some.
+func cappedFailure(r report.Report) (Failure, bool) {
+	var capped []string
+	for _, f := range r.Advisories {
+		if f.UndeterminedReason == report.ReasonAdvisoryTimeLimit {
+			capped = append(capped, findingLabel(f))
+		}
+	}
+	noted := slices.ContainsFunc(r.Partiality, func(n report.PartialityNote) bool {
+		return n.Reason == report.ReasonAdvisoryTimeLimit
+	})
+	if len(capped) == 0 && !noted {
+		return Failure{}, false
+	}
+	detail := fmt.Sprintf("%d advisories ran past the per-advisory time limit and have no verdict", len(capped))
+	if len(capped) == 0 {
+		detail = "the report notes advisories that ran past the per-advisory time limit, but no row names one"
+	}
+	return Failure{Kind: KindCapped, Detail: detail, Findings: capped}, true
 }
 
 // topReasonCounts returns the n most frequent reasons, most frequent first, ties by name.

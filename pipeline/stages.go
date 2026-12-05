@@ -237,9 +237,17 @@ func AssessStages(opts ...AssessOption) []Stage {
 	}
 	return append(stages,
 		symbolMapping{plugin: cfg.Plugin, skipDisqualified: cfg.SkipDisqualifiedAnalysis, deps: cfg.DependencyAcquisition},
-		reachabilityIngress{plugin: cfg.Plugin, subjectToolchain: cfg.SubjectToolchainReachability, skipDisqualified: cfg.SkipDisqualifiedAnalysis, deps: cfg.DependencyAcquisition, libraryEntrypoints: cfg.LibraryEntrypoints, entrypoints: cfg.Entrypoints, strict: cfg.Strict},
+		cfg.reachabilityStage(),
 		exposureFootprintStage{},
 	)
+}
+
+// reachabilityStage is the reachability_ingress stage cfg configures. The warms and AssessStages
+// share this constructor, so the entry points and override a warm reads cannot drift from the ones
+// an advisory's stage hands the lane.
+func (cfg *AssessConfig) reachabilityStage() reachabilityIngress {
+	return reachabilityIngress{plugin: cfg.Plugin, subjectToolchain: cfg.SubjectToolchainReachability, skipDisqualified: cfg.SkipDisqualifiedAnalysis, deps: cfg.DependencyAcquisition,
+		libraryEntrypoints: cfg.LibraryEntrypoints, entrypoints: cfg.Entrypoints, strict: cfg.Strict}
 }
 
 // SplitAssessStages is AssessStages cut after disqualification_discovery: settle holds the stages
@@ -1097,6 +1105,8 @@ type depVersions struct {
 	// Replaced is where a replace directive sends a Go module the build requires but compiles from
 	// code no release of it describes: another module (a fork) or a local directory. nil otherwise.
 	Replaced *ModuleReplacement
+	// Cause is what the resolver names as the cause of a partial answer (plugin.Partiality.Cause).
+	Cause string
 }
 
 // ModuleReplacement is a replace directive's target for a Go module the build compiles from code no
@@ -1121,6 +1131,9 @@ func singleVersion(v string) depVersions {
 // unresolved, as it is when the copies disagree.
 func depVersionsOf(vr plugin.DependencyVersionResult) depVersions {
 	dep := depVersions{Found: vr.Found, Annotations: vr.Annotations}
+	if !vr.Partiality.Complete {
+		dep.Cause = vr.Partiality.Cause
+	}
 	if vr.Found && vr.Match.Resolved {
 		dep.Version = vr.Match.Version
 		dep.Versions = []string{dep.Version}
@@ -1471,6 +1484,8 @@ func (s codebaseInventory) Run(ctx context.Context, c *assessment.Assessment, st
 		GoVersion       string   `json:"go_version,omitempty"`
 		BuildCommand    string   `json:"build_command,omitempty"`
 		PartialityFlags []string `json:"partiality_flags,omitempty"`
+		// PartialityCause is the resolver's cause for PartialityFlags, when it names one.
+		PartialityCause string `json:"partiality_cause,omitempty"`
 		// Annotations are the assumptions the resolved versions rest on. Unlike PartialityFlags
 		// they leave the resolution complete; trigger discloses them on every verdict they qualify.
 		Annotations []plugin.Annotation `json:"annotations,omitempty"`
@@ -1513,6 +1528,7 @@ func (s codebaseInventory) Run(ctx context.Context, c *assessment.Assessment, st
 		GoVersion:          goVersion,
 		BuildCommand:       buildCommand,
 		PartialityFlags:    partialityFlags,
+		PartialityCause:    resolved.Cause,
 		Annotations:        annotations,
 		Toolchain:          toolchain,
 		GoFloor:            goFloor,

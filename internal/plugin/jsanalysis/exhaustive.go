@@ -77,67 +77,152 @@ func exhaustiveLockSet(root, coordinate string, locks map[string]lockInfo, parse
 // enumerate every copy an install creates. A caller that enumerates the installed copies itself
 // pairs it with installedCopyPresent(root, coord, false).
 func lockSetCovers(root, coordinate string, locks map[string]lockInfo, parseFailed bool) bool {
-	if parseFailed || len(locks) == 0 {
+	if parseFailed {
 		return false
+	}
+	coord := normalizeNPMCoordinate(coordinate)
+	return readLockCoverage(root, locks, func(name string) bool { return name == coord }).covers(coordinate, false)
+}
+
+// lockCoverage is what lockSetCovers learns from the build tree before it looks at a coordinate, so
+// a batch asks it once for every coordinate.
+type lockCoverage struct {
+	// ok: every lockfile names what it installs, every install surface is fully read, and every
+	// package.json is a project its governing lockfiles record.
+	ok bool
+	// names holds the normalized name of every readable package.json under the build dir.
+	names map[string]bool
+}
+
+func newLockCoverage(root string, locks map[string]lockInfo) lockCoverage {
+	return readLockCoverage(root, locks, nil)
+}
+
+// readLockCoverage is newLockCoverage that gives up, as not covering, at the first package.json
+// whose normalized name stop reports: covers is false for that name whatever the rest holds.
+func readLockCoverage(root string, locks map[string]lockInfo, stop func(name string) bool) lockCoverage {
+	if len(locks) == 0 {
+		return lockCoverage{}
 	}
 	byDir := map[string][]lockInfo{}
 	for path, l := range locks {
 		if l.opaque {
-			return false
+			return lockCoverage{}
 		}
 		byDir[filepath.Dir(path)] = append(byDir[filepath.Dir(path)], l)
 	}
-	coord := normalizeNPMCoordinate(coordinate)
 	candidates := manifestCandidates(root, locks)
 	if !buildtree.AllFullyRead(candidates) {
-		return false
+		return lockCoverage{}
 	}
+	names := map[string]bool{}
 	for _, c := range candidates {
-		if filepath.Base(c.Path) == "package.json" && !projectCovered(c.Path, coord, byDir) {
-			return false
+		if filepath.Base(c.Path) != "package.json" {
+			continue
+		}
+		manifest, ok := readPackageJSON(c.Path)
+		if !ok || !projectRecorded(manifest, c.Path, byDir) {
+			return lockCoverage{}
+		}
+		if manifest.hasName {
+			name := normalizeNPMCoordinate(manifest.name)
+			if stop != nil && stop(name) {
+				return lockCoverage{}
+			}
+			names[name] = true
 		}
 	}
-	return true
+	return lockCoverage{ok: true, names: names}
+}
+
+// covers reports whether the lockfiles cover the build for coordinate: coverage holds and no
+// package.json names the coordinate.
+func (c lockCoverage) covers(coordinate string, parseFailed bool) bool {
+	return !parseFailed && c.ok && !c.names[normalizeNPMCoordinate(coordinate)]
 }
 
 // installedCopyPresent reports whether a yarn cache under root, or with nodeModules a node_modules
-// tree, could hold the coordinate. Anything it cannot read counts as holding it.
+// tree, could hold the coordinate. Anything it cannot read counts as holding it. It stops at the
+// first copy that could, and without nodeModules reads no node_modules tree.
 func installedCopyPresent(root, coord string, nodeModules bool) bool {
+	checked := 0
+	s := walkInstalledCopies(root, nodeModules, func(s installedCopyScan) bool {
+		held := s.presentFrom(checked, coord, nodeModules)
+		checked = len(s.archives)
+		return held
+	})
+	return s.present(coord, nodeModules)
+}
+
+// installedCopyScan is what installedCopyPresent learns from the build tree before it looks at a
+// coordinate, so a batch walks the tree once for every coordinate.
+type installedCopyScan struct {
+	unreadable  bool            // the walk or the root could not be read: any coordinate may be held
+	nmUnread    bool            // a node_modules tree could not be read in full
+	nmInstalled map[string]bool // every package installed in a node_modules tree
+	archives    []string        // every yarn cache archive the walk reached
+}
+
+func scanInstalledCopies(root string) installedCopyScan {
+	return walkInstalledCopies(root, true, nil)
+}
+
+// walkInstalledCopies scans root, reading node_modules trees only with nodeModules. After each
+// unreadable entry, node_modules tree or yarn cache archive it asks stop, when set, about the scan
+// so far, and ends the walk once stop reports true.
+func walkInstalledCopies(root string, nodeModules bool, stop func(installedCopyScan) bool) installedCopyScan {
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return true
+		return installedCopyScan{unreadable: true}
 	}
-	present := false
+	s := installedCopyScan{nmInstalled: map[string]bool{}}
 	visited := map[string]bool{}
 	_ = buildtree.Walk(root, func(e buildtree.Entry, err error) error {
 		switch {
 		case err != nil:
-			present = true
+			s.unreadable = true
+			return filepath.SkipAll
 		case e.Skipped:
 			if !nodeModules || filepath.Base(e.Path) != "node_modules" {
 				return nil
 			}
-			installed := map[string]bool{}
-			present = !installedPackages(e.Path, realRoot, installed, visited) || installed[coord]
-		case !e.Symlink && !e.D.IsDir():
-			present = yarnCacheHolds(e.Path, coord)
+			if !installedPackages(e.Path, realRoot, s.nmInstalled, visited) {
+				s.nmUnread = true
+			}
+		case !e.Symlink && !e.D.IsDir() && yarnCacheArchive(e.Path):
+			s.archives = append(s.archives, e.Path)
+		default:
+			return nil
 		}
-		if present {
+		if stop != nil && stop(s) {
 			return filepath.SkipAll
 		}
 		return nil
 	})
-	return present
+	return s
 }
 
-// projectCovered reports whether the package.json at path is covered by its governing lockfiles
-// and does not itself define the coordinate. An unreadable or malformed package.json is not
-// covered; one that declares no dependency installs nothing and is.
-func projectCovered(path, coord string, byDir map[string][]lockInfo) bool {
-	manifest, ok := readPackageJSON(path)
-	if !ok || manifest.hasName && normalizeNPMCoordinate(manifest.name) == coord {
-		return false
+func (s installedCopyScan) present(coord string, nodeModules bool) bool {
+	return s.presentFrom(0, coord, nodeModules)
+}
+
+// presentFrom is present for a caller that already knows no archive before archives[from] could
+// hold the coordinate.
+func (s installedCopyScan) presentFrom(from int, coord string, nodeModules bool) bool {
+	if s.unreadable || nodeModules && (s.nmUnread || s.nmInstalled[coord]) {
+		return true
 	}
+	for _, a := range s.archives[from:] {
+		if yarnCacheHolds(a, coord) {
+			return true
+		}
+	}
+	return false
+}
+
+// projectRecorded reports whether the readable package.json at path is covered by its governing
+// lockfiles and, for one that declares no dependency, installs nothing and is.
+func projectRecorded(manifest depManifest, path string, byDir map[string][]lockInfo) bool {
 	declared := manifest.declared
 	declares := false
 	for _, deps := range declared {
@@ -395,11 +480,12 @@ func installedPackage(dir, installName, realRoot string, into, visited map[strin
 // yarnCacheHolds reports whether path is a yarn berry cache archive (.yarn/cache/<name>-<...>.zip,
 // a scope's '/' flattened to '-') whose name could be the coordinate's.
 func yarnCacheHolds(path, coord string) bool {
+	return yarnCacheArchive(path) && strings.HasPrefix(strings.ToLower(filepath.Base(path)), strings.ReplaceAll(coord, "/", "-")+"-")
+}
+
+func yarnCacheArchive(path string) bool {
 	dir := filepath.Dir(path)
-	if filepath.Ext(path) != ".zip" || filepath.Base(dir) != "cache" || filepath.Base(filepath.Dir(dir)) != ".yarn" {
-		return false
-	}
-	return strings.HasPrefix(strings.ToLower(filepath.Base(path)), strings.ReplaceAll(coord, "/", "-")+"-")
+	return filepath.Ext(path) == ".zip" && filepath.Base(dir) == "cache" && filepath.Base(filepath.Dir(dir)) == ".yarn"
 }
 
 // isDir reports whether path, followed through symlinks, is a directory. ok is false when it

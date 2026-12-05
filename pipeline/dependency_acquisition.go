@@ -85,7 +85,8 @@ type DependencyAcquisition struct {
 
 // WithDependencyAcquisition adds dependency_acquisition between codebase_inventory and
 // reachability for a JS build. The cache is filled once per build directory and shared by every
-// advisory the option set assesses.
+// advisory the option set assesses, except one its scan's end cut off, which the next scan
+// acquires again.
 func WithDependencyAcquisition(cfg DependencyAcquisition) AssessOption {
 	run := &dependencyAcquirer{cfg: cfg, byDir: map[string]*acquiredBuild{}}
 	return func(c *AssessConfig) { c.DependencyAcquisition = run }
@@ -248,8 +249,10 @@ type dependencyAcquirer struct {
 }
 
 type acquiredBuild struct {
-	once sync.Once
-	res  DependencyAcquisitionResult
+	once     sync.Once
+	done     chan struct{}
+	res      DependencyAcquisitionResult
+	panicked any
 }
 
 // acquireWorkers bounds concurrent registry fetches.
@@ -265,17 +268,62 @@ func (d *dependencyAcquirer) result(ctx context.Context, buildDir, checkoutRoot 
 	d.mu.Lock()
 	b, ok := d.byDir[buildDir]
 	if !ok {
-		b = &acquiredBuild{}
+		b = &acquiredBuild{done: make(chan struct{})}
 		d.byDir[buildDir] = b
 	}
 	d.mu.Unlock()
-	b.once.Do(func() {
+	fill := func(ctx context.Context, release func()) {
+		defer close(b.done)
+		defer release()
+		defer func() {
+			if r := recover(); r != nil {
+				b.panicked = r
+				b.res = DependencyAcquisitionResult{Mode: string(d.cfg.Mode), InventoryPartial: []string{plugin.PartialReasonToolFailure}}
+				b.res.Fallback = fallbackCause(b.res)
+			}
+		}()
 		b.res = d.acquire(ctx, buildDir, checkoutRoot, p)
 		b.res.Fallback = fallbackCause(b.res)
 		if d.cfg.Observe != nil {
 			d.cfg.Observe(b.res)
 		}
-	})
+		// A fill cut off by its scan's end is kept only for the callers already waiting on it: a
+		// later scan reusing the option set acquires the build again.
+		if ctx.Err() != nil && plugin.HasScanContext(ctx) {
+			d.mu.Lock()
+			if d.byDir[buildDir] == b {
+				delete(d.byDir, buildDir)
+			}
+			d.mu.Unlock()
+		}
+	}
+	// Under a scan's context every advisory of the scan reads this one result, so it is acquired
+	// under the scan's context rather than the first asker's: an advisory that runs out of time stops
+	// waiting, and the acquisition goes on for the rest. Without one it runs under the first asker's.
+	// The fill runs outside once.Do so a caller arriving during it waits here, where it can give up.
+	first := false
+	b.once.Do(func() { first = true })
+	switch {
+	case first && plugin.HasScanContext(ctx):
+		go fill(plugin.ScanScoped(ctx))
+	case first:
+		fill(ctx, func() {})
+	}
+	select {
+	case <-b.done:
+	case <-ctx.Done():
+		select {
+		case <-b.done:
+		default:
+			// What acquire returns when its context ends before the inventory resolves.
+			res := DependencyAcquisitionResult{Mode: string(d.cfg.Mode), InventoryPartial: []string{plugin.PartialReasonToolFailure}, InventoryCancelled: true}
+			res.Fallback = fallbackCause(res)
+			return res
+		}
+	}
+	if first && b.panicked != nil {
+		panic(b.panicked)
+	}
 	return b.res
 }
 
@@ -637,12 +685,18 @@ func (s dependencyAcquisition) Run(ctx context.Context, c *assessment.Assessment
 	if err != nil {
 		return err
 	}
-	if buildDir == "" || language != checkout.LangJS || s.plugin.Language() != language {
+	if !acquiresFor(buildDir, language, s.plugin) {
 		return nil
 	}
 	res := s.acq.result(ctx, buildDir, checkoutRoot, s.plugin)
 	_, err = PutArtifact(store, c, s.Name(), TypeDependencyAcquisition, "npm", res)
 	return err
+}
+
+// acquiresFor reports whether dependency_acquisition runs for a build of language at buildDir
+// analysed by p: a JS build whose plugin is the JS lane.
+func acquiresFor(buildDir, language string, p plugin.LanguagePlugin) bool {
+	return buildDir != "" && language == checkout.LangJS && p.Language() == language
 }
 
 // inventoryBuildLanguage returns the inventory's build dir, the workspace plan's root, and the
@@ -680,7 +734,16 @@ func (a *dependencyAcquirer) cacheFor(store artifact.Store, caseID string) strin
 		return ""
 	}
 	res, ok := DependencyAcquisitionOf(store, caseID)
-	if !ok || res.Fallback != nil {
+	if !ok {
+		return ""
+	}
+	return a.cacheOf(res)
+}
+
+// cacheOf is the dependency cache the JS lane reads after an acquisition that returned res: none
+// after a fallback.
+func (a *dependencyAcquirer) cacheOf(res DependencyAcquisitionResult) string {
+	if res.Fallback != nil {
 		return ""
 	}
 	return a.cfg.CacheDir

@@ -5,7 +5,7 @@
 // ONLY into this binary — never into the host binary.
 //
 // This binary deliberately mirrors cmd/assay-plugin-js: same one-shot protocol, same
-// hard-error-vs-declared-partiality contract. Nine ops are LIVE, all backed by the real
+// hard-error-vs-declared-partiality contract. Ten ops are LIVE, all backed by the real
 // pure-Go lexical source analysis (no scip-python container on the Assess path):
 // index_symbols, resolve_symbols, resolve_versions (installed versions from
 // requirements.txt / poetry.lock / Pipfile.lock / PEP 621 pyproject.toml), call_graph,
@@ -15,7 +15,9 @@
 // digests; no resolver is launched), and build_manifest (ecosystem-neutral build
 // context — declared interpreter/version, platform, project root, resolver provenance; an
 // undeterminable interpreter version is a partial manifest naming the missing input, never a
-// guess; declared metadata only, no interpreter/resolver launched).
+// guess; declared metadata only, no interpreter/resolver launched), and warm_run_cache (fills
+// the per-scan run cache's build-keyed call graph, symbol index and ingress entries before any
+// advisory reads them).
 // reachability and compute_taint are ALWAYS declared Partial(dynamic_dispatch) — Python
 // static reachability is structurally weak (dynamic dispatch, getattr, monkeypatching), so
 // "not reached" is UNKNOWN, never "safe", and the effect trial adjudicates. call_graph is
@@ -188,6 +190,16 @@ func dispatch(ctx context.Context, req plugin.Request) (plugin.Response, error) 
 			return plugin.Response{}, err
 		}
 		return plugin.Response{Inventory: &res}, nil
+
+	case plugin.OpWarmRunCache:
+		if req.WarmRunCache == nil {
+			return plugin.Response{}, fmt.Errorf("%s: missing warm_run_cache request", req.Op)
+		}
+		res, err := pythonanalysis.WarmRunCache(ctx, *req.WarmRunCache)
+		if err != nil {
+			return plugin.Response{}, err
+		}
+		return plugin.Response{WarmRunCache: &res}, nil
 
 	case plugin.OpCapabilityManifest:
 		// Honest absence (Supported:false), never a Supported:true manifest with empty axes.

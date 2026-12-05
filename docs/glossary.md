@@ -744,6 +744,21 @@ not assessed. The `scan-truncated` output is `true` when that or a job timeout h
 run's `scan_truncated` kind is a `scan_cut_short` limit on the report. *Source:* `README.md:242`,
 `action.yml:471`, `docs/floor.md:28`.
 
+<a id="advisory-timeout"></a>**`advisory-timeout` / `advisory_time_limit`** — `advisory-timeout`
+bounds the analysis stages of each package instance an advisory is assessed on, a third of
+`scan-timeout` by default. An advisory that runs past it
+is an undetermined `advisory_time_limit` row naming the limit; the scan goes on to the next, and a
+later `cve-watch` run assesses it again. A pass that retries it does so after the other advisories
+it assesses; a baseline, after the rest of the advisory's band. The matching stages every advisory
+runs first are not under it, and each sibling major-version instance gets a limit of its own. In a Go build, the analysis every
+Go advisory reads first is prepared once for the scanned build, under `scan-timeout`, alongside the
+advisories, and while it runs, time an advisory spends waiting on another process's compute of a shared
+analysis result is not counted against its limit; shared work it
+does not prepare (what an advisory's own findings call for, another build directory, a sibling
+instance, or a preparation that was skipped or failed) is done under the limit of the advisory that
+needs it. *Source:* `README.md`, `action.yml`. *See also:*
+[scan-timeout](#scan-timeout).
+
 <a id="scanner-version"></a>**`scanner-version` / `scanner-sha256`** — `scanner-version` names the
 scanner release the Action fetches: an exact `vX.Y.Z` or a `vX.Y` alias. `scanner-sha256` is an
 optional pin that verifies the fetched tarball's bytes and needs an exact version. *Source:*

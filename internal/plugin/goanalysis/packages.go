@@ -353,12 +353,13 @@ func WithBuildEnviron(ctx context.Context, env []string) context.Context {
 	return context.WithValue(ctx, buildEnvironKey{}, env)
 }
 
-// BuildEnviron returns the build's environment ctx carries, or the process's own when it carries none.
+// BuildEnviron returns the build's environment ctx carries, or the process's own when it carries none,
+// either one less the lock-wait marker (withoutLockWaitMarker).
 func BuildEnviron(ctx context.Context) []string {
 	if env, ok := ctx.Value(buildEnvironKey{}).([]string); ok {
-		return env
+		return withoutLockWaitMarker(env)
 	}
-	return os.Environ()
+	return withoutLockWaitMarker(os.Environ())
 }
 
 // buildToolchain is the Go release the analyzer's go command resolves for buildDir under the build's
@@ -988,6 +989,7 @@ func (s sourceImports) read(ctx context.Context, buildDir string, env []string, 
 	if keyEnv == nil {
 		keyEnv = os.Environ()
 	}
+	keyEnv = withoutLockWaitMarker(keyEnv)
 	key := append(append([]string{buildDir, strconv.Itoa(len(keyEnv))}, keyEnv...), todo...)
 	out, err := runCached(ctx, "sourceimports", key, func() ([]byte, error) {
 		cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-e", "-f", "{{.ImportPath}}\t{{.Standard}}\t{{.Dir}}"}, todo...)...)

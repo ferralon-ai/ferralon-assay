@@ -45,6 +45,10 @@ jobs:
       security-events: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Keep the job token out of the checkout's git config, where the scanned
+          # build's own scripts could read it. See Network egress below.
+          persist-credentials: false
 
       - name: Run the Ferralon Assay
         id: assay
@@ -84,8 +88,8 @@ job summary still lands.
 
 An advisory against your repository's own Go module is placed by the module's release tags. The
 `actions/checkout` default fetches one commit and no tags, so on that checkout such a row stays
-`undetermined` (`own_release_version_unknown`). Set `fetch-depth: 0` and `fetch-tags: true` on the
-checkout step to resolve it; the
+*Exposure assessment incomplete* (`undetermined`, reason `own_release_version_unknown`). Set
+`fetch-depth: 0` and `fetch-tags: true` on the checkout step to resolve it; the
 [operator guide](docs/operator-guide.md#undetermined-reasons) says how the tags are read.
 
 A JavaScript scan reads its dependencies' code by default: it fetches each package the lockfile
@@ -103,12 +107,13 @@ the token the scan sent fails the run: the token is expired or wrong, or a curat
 blocking a package. On `cve-watch`, a registry that has served the repository and now serves
 nothing, or answers with a transient error, holds the advisory cursor, and the run fails once that
 has lasted 3 runs and 24 hours. A `cve-watch` run that read less dependency code than the
-lockfile pins does not keep a disqualified or not-exploitable verdict it reached on an advisory
+lockfile pins does not keep a `disqualified` or `not_exploitable` verdict it reached on an advisory
 affecting a package it could not fetch, or one it cannot tie to the packages it fetched: the advisory
-shows as undetermined with reason `dependency_not_fetched`, and the next `cve-watch` run assesses
-it again, even when OSV reports nothing new. So does an advisory that run left undetermined, as a
-not-exploitable verdict on a package it did fetch is left undetermined while any package went
-unread. While a registry still serves nothing, the next run counts toward the 3-run limit too. A
+shows as *Exposure assessment incomplete* (`undetermined`, reason `dependency_not_fetched`), and the
+next `cve-watch` run assesses it again, even when OSV reports nothing new. So does an advisory that
+run left `undetermined`, as a `not_exploitable` verdict on a package it did fetch is left
+`undetermined` while any package went unread. While a registry still serves nothing, the next run
+counts toward the 3-run limit too. A
 run with `dependency-code: off` stops the reassessment: its verdicts are the ones a scan without
 dependency code reaches. The job summary names the registry
 and the fix when a token is missing or refused, or the cursor is held or stalled; the Report and
@@ -213,13 +218,28 @@ malformed file, an unsupported `version`, or a ref that is not a plain branch/ta
 run instead of being skipped, and a ref that cannot be fetched fails naming the ref. Keys this
 scanner does not know produce a warning and are ignored, so newer settings do not break older
 scanners. The fetch uses the credentials `actions/checkout` left in the repository's git config;
-it contacts only your repository's own remote.
+it contacts only your repository's own remote. On a private repository that means checking out
+with the default `persist-credentials: true` rather than the Quickstart's `false`, which leaves the
+job token readable to the scanned build (see [Network egress](#network-egress)).
 
 ## What it reports
 
 The output is a neutral scan `Report`: one finding per advisory, each backed by the evidence the
 pipeline actually collected — a resolved dependency version, candidate reachability paths, or a
 documented disqualification.
+
+Each finding carries one of five verdicts. The job summary, PR comment and HTML report show it as a
+plain-words label; the JSON, SARIF and exit codes keep the raw name.
+
+| Label shown | Raw verdict |
+|---|---|
+| Call path found | `reachable_candidate` |
+| Exposure ruled out for this scan scope | `not_exploitable` |
+| Outside the affected range | `disqualified` |
+| Exposure assessment incomplete | `undetermined` |
+| Malicious package present | `malicious_package_present` |
+
+[docs/language-support.md](docs/language-support.md#verdicts) says what each verdict means.
 
 A finding the pipeline could not soundly resolve is reported as exactly that. Assay **fails open**:
 it never narrates an absence of evidence as "not affected." That distinction is the whole point of
@@ -255,6 +275,23 @@ below the job's `timeout-minutes`, leaving room for the steps that run before th
 Action's own setup, so the scan ends itself first. The Action defaults `scan-timeout` to `15m`; `0` sets no limit, on the command line too, which has no limit unless
 one is set. Either way, a job timeout or cancellation still stops analysis and gives the scan a few seconds to publish what it assessed. The Action's
 `scan-truncated` output is `true` when either happened.
+
+One advisory's analysis may also run for at most `advisory-timeout` (the `-advisory-timeout` flag or
+`ASSAY_ADVISORY_TIMEOUT`), a third of `scan-timeout` unless set (`5m` at the `15m` default; no limit
+when the scan has none), so one slow advisory cannot spend the whole scan. An advisory that runs past
+it is stopped and reported as *Exposure assessment incomplete* (`undetermined`, reason
+`advisory_time_limit`) with the limit named, never as safe;
+the scan goes on to the next advisory, and a later `cve-watch` run assesses it again under the same
+limit. The next baseline assesses it after the rest of its band, and `pr-inherit` and `cve-watch`
+retry it after every other advisory they assess. `0` sets no per-advisory limit. The limit bounds
+the analysis stages of each package instance an advisory is assessed on: the matching stages every
+advisory runs first are not under it, and each sibling major-version instance is assessed under a
+limit of its own. In a Go build, the analysis every Go advisory reads first (the govulncheck run, the
+reconciled call graph and the symbol index) is prepared once for the scanned build, under
+`scan-timeout`, alongside the advisories; while it runs, time an advisory spends waiting on another
+process's compute of a shared analysis result is not counted against its limit. Shared work it does not prepare (the call graphs and left-out engine
+an advisory's own findings call for, another build directory, a sibling instance, or a preparation
+that was skipped or failed) is done under the limit of the advisory that needs it.
 
 ## Advisory corpus
 
@@ -368,8 +405,8 @@ and disqualify advisories your pinned version is provably outside. The
 [language capability matrix](docs/capabilities/README.md) has the per-language specifics.
 
 **Non-fit:** Assay is not a patcher — it does not generate or apply a fix. It does not run the
-program it scans or synthesize an exploit; a `reachable_candidate`
-verdict is a candidate, never a proof of exploitability. It is pre-1.0 — see
+program it scans or synthesize an exploit; a *Call path found* (`reachable_candidate`) verdict is a
+candidate, never a proof of exploitability. It is pre-1.0 — see
 [API stability](#api-stability) before depending on it as a Go library.
 
 ## Run modes
@@ -400,9 +437,10 @@ mode's behavior, a scheduled `cve-watch` workflow, and which surface fires under
 **Your code never leaves the runner, and a registry credential leaves it only for a host the
 scanned branch's own configuration names: the npm registry its `.npmrc` binds a token to, or, for
 a Java or Kotlin scan, the repositories its Maven or Gradle build configures.** No run mode is offline: a default
-`baseline` or `pr-inherit` run resolves the subject's module graph against `proxy.golang.org` and
+`baseline` or `pr-inherit` run resolves the subject's module graph against `proxy.golang.org`, verifies
+the modules it downloads against the checksum database at `sum.golang.org`, and
 fetches the Go vulnerability database from `vuln.go.dev` uncached on every run (the same fetches
-`go build` and `govulncheck` perform) — these two hosts are also the scan's main cost drivers, see
+`go build` and `govulncheck` perform) — the module proxy and `vuln.go.dev` are also the scan's main cost drivers, see
 [Expected scan duration](#expected-scan-duration). `cve-watch`, and opt-in work-set widening, add
 `api.osv.dev`. The Action downloads the scanner release from `github.com`. A run with
 `advisory-corpus-repo` set clones the corpus repository from `github.com`. With
@@ -412,8 +450,13 @@ run downloads the release's assets from `github.com` (served from
 downloads cosign from the `sigstore/cosign` GitHub release, and needs the Sigstore TUF CDN,
 `tuf-repo-cdn.sigstore.dev`, to verify the corpus signature. None of the corpus requests presents a
 token or carries anything about your code. A Java or Kotlin scan runs the repository's own Maven or
-Gradle with the job's environment, and the build tool contacts whatever repositories the build
-configures. A JS scan also fetches each lock-pinned package tarball by name and version from the
+Gradle with the job's environment minus the GitHub and Actions tokens
+(`GITHUB_TOKEN`, `GH_TOKEN` and the `ACTIONS_*` runtime, OIDC and cache variables) and the runner's
+step files (`GITHUB_ENV`, `GITHUB_PATH`, `GITHUB_OUTPUT`, `GITHUB_STATE`, `GITHUB_STEP_SUMMARY`), and
+the build tool contacts whatever repositories the build configures. That keeps the job's tokens out
+of the build's environment, not out of its reach: by default `actions/checkout` persists the job
+token in the checkout's git config, where the build's own scripts can read it. Check out with
+`persist-credentials: false`, as the Quickstart does, to remove it. A JS scan also fetches each lock-pinned package tarball by name and version from the
 configured registry, unless it runs with `-dependency-code=off` or `offline` (the repository's
 `.npmrc`, `NPM_CONFIG_USERCONFIG`, `NPM_CONFIG_REGISTRY`). An `.npmrc` `${VAR}` reference reads
 only `NODE_AUTH_TOKEN`, `NPM_TOKEN` or a variable named with `-dependency-npmrc-env`, and a token

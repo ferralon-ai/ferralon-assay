@@ -21,6 +21,7 @@ import (
 	"sync"
 
 	"golang.org/x/tools/go/packages"
+	"golang.org/x/tools/go/ssa/ssautil"
 	"golang.org/x/vuln/scan"
 
 	"github.com/ferralon-ai/ferralon-assay/internal/brand"
@@ -163,26 +164,7 @@ func reconcile(paths []plugin.ReachPath, cg plugin.CallGraphResult, notReachable
 // ScanToolchain. It never fails the scan and never silently claims the subject was
 // scanned — the caller decides what an empty path set is evidence of.
 func Reachability(ctx context.Context, req plugin.ReachabilityRequest) (plugin.ReachabilityResult, error) {
-	ctx, err := withGoWork(ctx, req.GoWork)
-	ctx = withStrict(ctx, req.Strict)
-	if err != nil {
-		return plugin.ReachabilityResult{}, err
-	}
-	baseEnv := reachBaseEnv(ctx)
-	env, scanToolchain, switched := subjectToolchainEnv(ctx, baseEnv, req.BuildDir, req.GoToolchain)
-
-	scanned, err := runGovulncheck(ctx, req, env, !switched)
-	if err != nil && switched {
-		// The subject's toolchain materialized but could not complete the scan — its stdlib
-		// cannot build this module, or the older go command rejects the go.mod. Fall back to
-		// the analyzer's toolchain: the scan must still produce a result (an aborted scan
-		// would be a worse failure than a disclosed partial one), and ScanToolchain then
-		// reports the analyzer's toolchain so no caller mistakes this for a subject scan.
-		// The failed switched run is not cached, so every advisory retries it before reading the
-		// cached fallback stream; that costs time only, and caching the failure would not be safe.
-		env, scanToolchain, switched = baseEnv, goEnvVersion(ctx, req.BuildDir, baseEnv), false
-		scanned, err = runGovulncheck(ctx, req, env, true)
-	}
+	ctx, env, scanToolchain, scanned, err := reachScan(ctx, req)
 	if err != nil {
 		return plugin.ReachabilityResult{}, err
 	}
@@ -205,6 +187,33 @@ func Reachability(ctx context.Context, req plugin.ReachabilityRequest) (plugin.R
 	}
 	res.ScanToolchain = scanToolchain
 	return unversionedOnPartialRun(res, scanned, req.Package), nil
+}
+
+// reachScan is Reachability's govulncheck run for req: the context every later step of Reachability
+// runs under, the environment and toolchain the run resolved to, and what the run says about
+// req.VulnID.
+func reachScan(ctx context.Context, req plugin.ReachabilityRequest) (context.Context, []string, string, vulnScan, error) {
+	ctx, err := withGoWork(ctx, req.GoWork)
+	ctx = withStrict(ctx, req.Strict)
+	if err != nil {
+		return ctx, nil, "", vulnScan{}, err
+	}
+	baseEnv := reachBaseEnv(ctx)
+	env, scanToolchain, switched := subjectToolchainEnv(ctx, baseEnv, req.BuildDir, req.GoToolchain)
+
+	scanned, err := runGovulncheck(ctx, req, env, !switched)
+	if err != nil && switched {
+		// The subject's toolchain materialized but could not complete the scan — its stdlib
+		// cannot build this module, or the older go command rejects the go.mod. Fall back to
+		// the analyzer's toolchain: the scan must still produce a result (an aborted scan
+		// would be a worse failure than a disclosed partial one), and ScanToolchain then
+		// reports the analyzer's toolchain so no caller mistakes this for a subject scan.
+		// The failed switched run is not cached, so every advisory retries it before reading the
+		// cached fallback stream; that costs time only, and caching the failure would not be safe.
+		env, scanToolchain, switched = baseEnv, goEnvVersion(ctx, req.BuildDir, baseEnv), false
+		scanned, err = runGovulncheck(ctx, req, env, true)
+	}
+	return ctx, env, scanToolchain, scanned, err
 }
 
 // matchOnlyResult answers a MatchOnly request from one govulncheck run: AnalyzerMatched when the run
@@ -246,6 +255,7 @@ func reconciledResult(ctx context.Context, scanned vulnScan, buildDir string, en
 	if err != nil {
 		return res, err
 	}
+	res = withReceiverGates(res, scanned.findings, g.ReceiverGates)
 	return assumePluginsSeparate(statePluginScope(res)), nil
 }
 
@@ -1175,6 +1185,7 @@ func runGovulncheck(ctx context.Context, req plugin.ReachabilityRequest, env []s
 		return vulnScan{}, fmt.Errorf("parse govulncheck json: %w", err)
 	}
 	scanned.partial = partial
+	scanned.stream = out
 	return scanned, nil
 }
 
@@ -1434,6 +1445,9 @@ func packagesResolveOffline(ctx context.Context, buildDir string, env []string) 
 type reconcileGraph struct {
 	CallGraph    plugin.CallGraphResult `json:"call_graph"`
 	ReflectReach map[string][]string    `json:"reflect_reach"`
+	// ReceiverGates are the build's interface call edges into a receiver only code behind a branch
+	// on a never-written field makes interface values of (receiverGatesOf).
+	ReceiverGates []receiverGate `json:"receiver_gates,omitempty"`
 }
 
 // reconcileSummary is the part of a reconcileGraph a result with no path reads: reconcile reads
@@ -1459,13 +1473,23 @@ func reconcileKey(ctx context.Context, buildDir string, known []string) []string
 // (withholdForReflectReach), so the graph does not declare them run-wide. The compute that stores the
 // graph then stores its summary (reconcileSummaryGraph): the edges entry, then the marker, then the
 // summary, each through a rename and each only once the one before it is stored. known is as
-// reflectReachOf takes it.
+// reflectReachOf takes it. As in runCached, one process at a time computes a key: the scan's warm
+// builds the graph while the advisory passes run, and two cold builds hold two program loads.
 func reconcileCallGraph(ctx context.Context, buildDir string, known []string, load func() (*LoadResult, error)) (reconcileGraph, error) {
 	dir := RunCacheDir(ctx)
 	key := reconcileKey(ctx, buildDir, known)
 	if dir != "" {
-		if b, err := os.ReadFile(runCachePath(dir, "reconcile", key)); err == nil {
+		path := runCachePath(dir, "reconcile", key)
+		if b, err := os.ReadFile(path); err == nil {
 			return decodeReconcileGraph(b)
+		}
+		if unlock := lockRunCacheEntry(ctx, path); unlock != nil {
+			defer unlock()
+			if b, err := os.ReadFile(path); err == nil {
+				return decodeReconcileGraph(b)
+			}
+		} else if err := ctx.Err(); err != nil {
+			return reconcileGraph{}, err
 		}
 	}
 	b, err := computeReconcileGraph(load, known)
@@ -1501,16 +1525,18 @@ func computeReconcileGraph(load func() (*LoadResult, error), known []string) ([]
 	if err != nil {
 		return nil, err
 	}
-	reasons, reach, err := reflectReachOf(loaded, known)
+	// The whole program, dependencies' bodies included, is built once for both of its readers.
+	sp, err := buildSSAWith(loaded, ssautil.AllPackages)
 	if err != nil {
 		return nil, err
 	}
+	reasons, reach := reflectReachIn(sp, loaded, known)
 	for _, r := range reasons {
 		if declaredRunWide(r) {
 			cg.Partiality = withReason(cg.Partiality, r)
 		}
 	}
-	return json.Marshal(reconcileGraph{CallGraph: cg, ReflectReach: reach})
+	return json.Marshal(reconcileGraph{CallGraph: cg, ReflectReach: reach, ReceiverGates: receiverGatesOf(sp, loaded, known)})
 }
 
 func decodeReconcileGraph(b []byte) (reconcileGraph, error) {
@@ -1612,6 +1638,8 @@ type vulnScan struct {
 	partial *partialRun
 	// vulnID is the advisory id the scan was read for, or "" when a caller built the scan by hand.
 	vulnID string
+	// stream is the govulncheck output the scan was read from, which holds every advisory's findings.
+	stream []byte
 }
 
 // vulnerableSymbols returns module's vulnerable packages (vulnerablePackages), each with the symbols

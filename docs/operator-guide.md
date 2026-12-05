@@ -131,6 +131,7 @@ and a limit it does list is not the reason the analysis did not run.
 | `advisory_unknown_to_analyzer` | The analyzer reported nothing about the advisory at all. |
 | `refutation_withheld` | The analysis ran and found no path, but code the search did not cover may reach the vulnerable code: files left out of this build, methods the search never started from, importers of a library package, or calls made through reflection. The scan-level `partiality` notes name which. |
 | `advisory_range_absent` | A path reaches the advisory's code, but the advisory records no version range the scan can bound. The path stays as evidence, and `advisory_bounds` records what the advisory does state. |
+| `receiver_behind_unset_field` | Go: every path found reaches the advisory's code through an interface call into a type your build turns into an interface value only behind a branch on a `bool` struct field that no code in the build sets (for example, a connection type a library builds only when `Config.SinglePort` is true, and you never set it). The path stays as evidence and the detail names the call, the type, the field and the branch. The scan does not treat the branch as dead: if code outside the build sets the field (a program that uses your module as a library), the path can run. A field any code in the build writes, takes the address of, reaches through `unsafe` or hands to reflection (decoding configuration into it, for example) is never counted as unset. |
 | `go_toolchain_unresolved`, `go_toolchain_not_scanned` | A Go standard-library advisory could not be adjudicated against your toolchain; see [the Go toolchain](#the-go-toolchain-your-repository-builds-with). |
 
 To close a row, supply the missing fact: resolve the version, state the build condition, or fix the
@@ -260,7 +261,8 @@ from the run's (a baseline with no `mode` field reads as practical):
 - `pr-inherit` analyses every advisory in the PR's work set again, including the instances under
   other Go major versions of the same module, and drops every baseline row outside the work set. If
   a stop cut the work set short, a `scan_cut_short` note says the work set may be incomplete, and
-  each advisory the pass stopped before has its own `scan_cut_short` row.
+  each advisory the pass stopped before has its own `scan_cut_short` row. An advisory whose analysis
+  ran past the per-advisory time limit has its own `advisory_time_limit` row.
 - `cve-watch` analyses every stored advisory again, and every stored row of an advisory it retries
   gives way to the new analysis. A row withheld as `dependency_not_fetched` carries no verdict and
   is not retried for the mode change. It stays until a run that records the dependency code it

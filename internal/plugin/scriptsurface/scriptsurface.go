@@ -400,6 +400,9 @@ type Veto struct {
 	at           andAt
 	backstopping bool
 	file         string // the file Classify is reading
+	// scriptDirs are the directories a Python script's own pip install -r may run from while
+	// the backstop reads that script (scriptCwds); nil otherwise.
+	scriptDirs []string
 	// makeVars are the installer programs the makefile being read assigns its variables
 	// (makePrograms); makeResolved are the variables a command was resolved through, and
 	// makeSet those a make run may set itself (noteMakeOverrides).

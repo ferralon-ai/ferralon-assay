@@ -1,0 +1,66 @@
+name: Floor nightly (release ref)
+
+# GitHub fires `schedule:` only from the default branch, so once a release branch is cut nothing
+# starts floor.yml on it by itself. This workflow lives on main and, each night, starts floor.yml on
+# the ref named by the repository variable FLOOR_RELEASE_REF (Settings → Secrets and variables →
+# Actions → Variables), for example `release/v0.7`. Point the variable at another branch or tag to
+# move the nights; clear it to stop them.
+#
+# It never fails: with the variable unset or empty, a ref that does not exist, or a dispatch that
+# GitHub refuses, it writes a one-line notice to the job summary and exits 0. It does not change
+# floor.yml, which still runs on main by its own schedule, and it uses no secret beyond the
+# workflow's own token. Run it by hand from Actions → Floor nightly (release ref) → Run workflow.
+
+on:
+  schedule:
+    - cron: "13 9 * * *" # nightly, off the hour and half an hour after floor.yml's main run (08:43 UTC)
+  workflow_dispatch:
+
+# `actions: write` lets `gh workflow run` dispatch floor.yml. `contents: read` is the one addition:
+# naming a permission block sets every unlisted scope to none, and the ref-exists check below reads
+# git refs, which on a private repository needs it. Nothing here writes to the repository.
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  dispatch:
+    name: Start floor.yml on the release ref
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch floor.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FLOOR_RELEASE_REF: ${{ vars.FLOOR_RELEASE_REF }}
+        run: |
+          set -u
+
+          notice() {
+            echo "$1"
+            echo "$1" >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          ref="${FLOOR_RELEASE_REF:-}"
+          # A pasted full ref name works as well as a short one.
+          ref="${ref#refs/heads/}"
+          ref="${ref#refs/tags/}"
+          if [ -z "$ref" ]; then
+            notice "FLOOR_RELEASE_REF is unset or empty; no release-ref floor run started."
+            exit 0
+          fi
+
+          # A branch or a tag; the contents API answers 404 for a ref that does not exist.
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$ref" >/dev/null 2>&1 &&
+             ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$ref" >/dev/null 2>&1; then
+            notice "FLOOR_RELEASE_REF names \`$ref\`, which is not a branch or tag in $GITHUB_REPOSITORY; no release-ref floor run started."
+            exit 0
+          fi
+
+          if gh workflow run floor.yml --ref "$ref"; then
+            notice "Started floor.yml on \`$ref\`."
+          else
+            notice "floor.yml could not be started on \`$ref\` (does that ref have a floor.yml with a workflow_dispatch trigger?); no release-ref floor run started."
+          fi
+          exit 0

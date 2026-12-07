@@ -23,8 +23,8 @@ func qsFixture(t *testing.T) *depFixture {
 
 // TestWarmRunCacheBeatsAdvisoryLimit pins what the warm is for: a dependency advisory whose time
 // limit is shorter than the call-graph build gets no result on its own, because symbol mapping's
-// ResolveDependencySymbols builds the graph inside it, and the host's strict call-graph fill does not
-// cover the non-strict graph it reads. The host enforces the limit by killing the plugin process;
+// ResolveDependencySymbols builds the graph inside it, and a graph built at the other strictness is
+// another entry. The host enforces the limit by killing the plugin process;
 // here the build is longer than any limit, so the test abandons the call as soon as a build with the
 // dependency code finishes inside it, before its entry is stored, with no wall clock to race.
 func TestWarmRunCacheBeatsAdvisoryLimit(t *testing.T) {
@@ -44,12 +44,12 @@ func TestWarmRunCacheBeatsAdvisoryLimit(t *testing.T) {
 	}
 	t.Cleanup(func() { graphBuilt = prev })
 
-	limited := func(t *testing.T, ctx context.Context, cacheDir string) bool {
+	limited := func(t *testing.T, ctx context.Context, cacheDir string, strict bool) bool {
 		before := entriesOf(t, cacheDir, []string{"callgraph"})
 		exceeded, release = make(chan struct{}, 1), make(chan struct{})
 		defer func() { exceeded = nil }()
 		req := qsAdvisory
-		req.BuildDir, req.DependencyCache = f.dir, cache
+		req.BuildDir, req.DependencyCache, req.Strict = f.dir, cache, strict
 		done := make(chan error, 1)
 		go func() {
 			_, err := ResolveDependencySymbols(ctx, req)
@@ -73,24 +73,20 @@ func TestWarmRunCacheBeatsAdvisoryLimit(t *testing.T) {
 
 	strict, nonStrict := true, false
 	for _, tc := range []struct {
-		name string
-		// fill is a CallGraph call run first, as the host's detached fill (plugin.SharedCallGraph)
-		// with the scan's strict; a scan reaches that fill only after symbol mapping. Nil is none.
+		name   string
+		strict bool
+		// fill is a CallGraph call run first at the given strict, as the host's detached fill
+		// (plugin.SharedCallGraph), which a scan reaches only after symbol mapping. Nil is none.
 		fill *bool
-		warm func(ctx context.Context) error
+		warm bool
 		want bool
 	}{
 		{name: "cold", want: false},
-		{name: "strict host fill", fill: &strict, want: false},
-		{name: "non-strict fill ahead of the advisory", fill: &nonStrict, want: true},
-		{name: "warm", warm: func(ctx context.Context) error {
-			_, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: cache})
-			return err
-		}, want: true},
-		{name: "strict host fill, strict warm", fill: &strict, warm: func(ctx context.Context) error {
-			_, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: cache, Strict: true})
-			return err
-		}, want: true},
+		{name: "cold, strict", strict: true, want: false},
+		{name: "strict fill, non-strict advisory", fill: &strict, want: false},
+		{name: "fill ahead of the advisory", fill: &nonStrict, want: true},
+		{name: "warm", warm: true, want: true},
+		{name: "warm, strict", strict: true, warm: true, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cacheDir := t.TempDir()
@@ -100,12 +96,12 @@ func TestWarmRunCacheBeatsAdvisoryLimit(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.warm != nil {
-				if err := tc.warm(ctx); err != nil {
+			if tc.warm {
+				if _, err := WarmRunCache(ctx, plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: cache, Strict: tc.strict}); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if got := limited(t, ctx, cacheDir); got != tc.want {
+			if got := limited(t, ctx, cacheDir, tc.strict); got != tc.want {
 				t.Errorf("the limited advisory finished = %v, want %v", got, tc.want)
 			}
 		})

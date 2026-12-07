@@ -15,8 +15,9 @@
 // The negatives sit in the same module: a handler-shaped method and a package-scope
 // func never registered, Pre, Use, Group and route middleware (and the handler
 // closures they return), net/http middleware adapted by WrapMiddleware, echo's own
-// Echo.ServeHTTP and the HandlerFunc adapter reached through WrapHandler, and
-// handlers registered on a look-alike router (same package name, type and method
+// Echo.ServeHTTP and the HandlerFunc adapter reached through WrapHandler, echo's own
+// Echo.DefaultHTTPErrorHandler stored into Echo.HTTPErrorHandler, and handlers
+// registered on a look-alike router (same package name, type and method
 // names as echo, different import path).
 package main
 
@@ -68,6 +69,7 @@ func sinkFormFile(v any)      { sunk = append(sunk, v) }
 func sinkMultipartForm(v any) { sunk = append(sunk, v) }
 func sinkQueryString(v any)   { sunk = append(sunk, v) }
 func sinkRealIP(v any)        { sunk = append(sunk, v) }
+func sinkScheme(v any)        { sunk = append(sunk, v) }
 
 // Negative sinks: no echo-registered handler reaches these.
 func sinkNotRequestData(v any)  { sunk = append(sunk, v) }
@@ -120,6 +122,7 @@ func (s *server) accessorsForm(c echo.Context) error {
 	sinkMultipartForm(mf.Value)
 	sinkQueryString(c.QueryString())
 	sinkRealIP(c.RealIP())
+	sinkScheme(c.Scheme())
 	var in struct{ User string }
 	_ = c.Bind(&in)
 	sinkBind(in.User)
@@ -209,6 +212,8 @@ func main() {
 	e.Match([]string{"GET", "POST"}, "/match", s.matchForm)
 	e.GET("/mw/:id", s.routeMWForm, routeMiddleware, echo.WrapMiddleware(netMiddleware))
 	e.POST("/accessors", s.accessorsForm)
+	e.POST("/custom", s.customForm)
+	e.POST("/custom-asserted", s.customAssertedForm)
 	registerBound(e)
 
 	api := e.Group("/api", groupMiddleware)
@@ -230,6 +235,11 @@ func main() {
 	// echo's own Echo.ServeHTTP mounted through WrapHandler is no ingress.
 	e.Any("/echo/*", echo.WrapHandler(echo.New()))
 	(&fwdRouter{e: e}).Get("/fwd", s.neverRegistered)
+
+	registerCatchAll(e, api, s)
+	// echo's own error handler stored back from first-party code: the stored func is
+	// echo's code, so it is no ingress.
+	e.HTTPErrorHandler = e.DefaultHTTPErrorHandler
 
 	fake := lookalike.New()
 	fake.GET("/fake", s.lookalikeGet)

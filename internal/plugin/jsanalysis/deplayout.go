@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path"
@@ -29,9 +30,13 @@ type depEntry struct {
 	version string
 	purl    string
 	digest  string
-	// unreadable marks an entry whose code is never read: a link, git, file: or alias
-	// install, or one the lock pins with no integrity.
+	// unreadable marks an entry whose code is never read from the store: a link, git, file: or
+	// alias install, or one the lock pins with no integrity.
 	unreadable bool
+	// noIntegrity marks an npm entry unreadable only for want of an integrity: a plain registry
+	// install whose installed copy may be read (readInstalledPackage), for findings and never
+	// for a clear.
+	noIntegrity bool
 	// lockInstallScript is the lock's own hasInstallScript flag (npm v2/v3), which keeps an
 	// install script visible when the tarball is not read.
 	lockInstallScript bool
@@ -511,9 +516,11 @@ func (l *depLayout) addNpmV2(prefix string, pkgs map[string]npmLockPkg) {
 			}
 		}
 		slices.Sort(e.declared)
-		e.unreadable = pkg.Link || e.digest == "" || isGitResolved(pkg.Resolved) ||
+		other := pkg.Link || isGitResolved(pkg.Resolved) ||
 			strings.HasPrefix(pkg.Resolved, "file:") || strings.HasPrefix(pkg.Version, "file:") ||
 			(pkg.Name != "" && pkg.Name != name)
+		e.unreadable = other || e.digest == ""
+		e.noIntegrity = !other && e.digest == ""
 		l.add(e)
 	}
 }
@@ -538,10 +545,11 @@ func (l *depLayout) addNpmV1(prefix, parent string, deps map[string]npmLockDep) 
 			// A v1 lock does not record hasInstallScript.
 			scriptsUnknown: true,
 		}
-		e.unreadable = e.digest == "" || isGitResolved(dep.Resolved) ||
-			isGitResolved(dep.Version) ||
+		other := isGitResolved(dep.Resolved) || isGitResolved(dep.Version) ||
 			strings.HasPrefix(dep.Version, "npm:") || strings.HasPrefix(dep.Version, "file:") ||
 			strings.HasPrefix(dep.Version, "link:") || strings.HasPrefix(dep.Resolved, "file:")
+		e.unreadable = other || e.digest == ""
+		e.noIntegrity = !other && e.digest == ""
 		l.add(e)
 		l.addNpmV1(prefix, key, dep.Dependencies)
 	}
@@ -715,12 +723,7 @@ func unpackDepPackage(ctx context.Context, e *depEntry, tgz []byte) (*depPackage
 		return nil, errPackageUnread
 	}
 	tr := tar.NewReader(&cappedReader{ctx: ctx, r: zr, left: maxUnpackedBytes + tarSlack})
-	pkg := &depPackage{entry: e, files: map[string]bool{}, dirs: map[string]bool{}, modules: map[string]string{}, nested: map[string]*pkgManifest{}}
-	folded := map[string]bool{}
-	byStem := map[string][]depFile{}
-	var manifest []byte
-	var unpacked int64
-	read := map[string][sha256.Size]byte{}
+	u := newPackageUnpack(e)
 	for {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -742,67 +745,177 @@ func unpackDepPackage(ctx context.Context, e *depEntry, tgz []byte) (*depPackage
 		if !hdr.FileInfo().Mode().IsRegular() || rel == "" {
 			continue
 		}
-		again := pkg.files[rel]
-		if !again && (folded[strings.ToLower(rel)] || len(pkg.files) >= maxPackageFiles) {
-			return nil, errPackageUnread
+		if err := u.file(rel, hdr.Size, func() (io.ReadCloser, error) { return io.NopCloser(tr), nil }); err != nil {
+			return nil, err
 		}
-		pkg.files[rel] = true
-		for d := path.Dir(rel); d != "."; d = path.Dir(d) {
-			pkg.dirs[d] = true
-		}
-		folded[strings.ToLower(rel)] = true
-		unpacked += hdr.Size
-		if unpacked > maxUnpackedBytes {
-			return nil, errPackageUnread
-		}
-		if strings.HasPrefix(rel, "node_modules/") || strings.Contains(rel, "/node_modules/") {
-			continue
-		}
-		nestedManifest := path.Base(rel) == "package.json" && rel != "package.json"
-		keep := rel == "package.json" || nestedManifest || depSourceFile(rel)
-		if !keep {
-			continue
-		}
-		if hdr.Size > maxSourceBytes {
-			return nil, errPackageUnread
-		}
-		body, err := io.ReadAll(io.LimitReader(tr, maxSourceBytes+1))
-		if err != nil || int64(len(body)) > maxSourceBytes {
-			return nil, errPackageUnread
-		}
-		sum := sha256.Sum256(body)
-		if again {
-			if read[rel] != sum {
-				return nil, errPackageUnread
-			}
-			continue
-		}
-		read[rel] = sum
-		if rel == "package.json" {
-			manifest = body
-			continue
-		}
-		if nestedManifest {
-			pkg.nested[path.Dir(rel)] = parsePkgManifest(body)
-			continue
-		}
-		stem := stripJSExt(rel)
-		byStem[stem] = append(byStem[stem], depFile{rel: rel, data: body})
 	}
-	if manifest == nil {
+	return u.finish()
+}
+
+// packageUnpack accumulates one package's files, from a tarball or an installed copy, under the
+// read caps.
+type packageUnpack struct {
+	pkg      *depPackage
+	folded   map[string]bool
+	byStem   map[string][]depFile
+	manifest []byte
+	unpacked int64
+	read     map[string][sha256.Size]byte
+}
+
+func newPackageUnpack(e *depEntry) *packageUnpack {
+	return &packageUnpack{
+		pkg:    &depPackage{entry: e, files: map[string]bool{}, dirs: map[string]bool{}, modules: map[string]string{}, nested: map[string]*pkgManifest{}},
+		folded: map[string]bool{},
+		byStem: map[string][]depFile{},
+		read:   map[string][sha256.Size]byte{},
+	}
+}
+
+// file records the regular file rel of size bytes, reading its body through open only when the
+// lane keeps it.
+func (u *packageUnpack) file(rel string, size int64, open func() (io.ReadCloser, error)) error {
+	pkg := u.pkg
+	again := pkg.files[rel]
+	if !again && (u.folded[strings.ToLower(rel)] || len(pkg.files) >= maxPackageFiles) {
+		return errPackageUnread
+	}
+	pkg.files[rel] = true
+	for d := path.Dir(rel); d != "."; d = path.Dir(d) {
+		pkg.dirs[d] = true
+	}
+	u.folded[strings.ToLower(rel)] = true
+	u.unpacked += size
+	if u.unpacked > maxUnpackedBytes {
+		return errPackageUnread
+	}
+	if strings.HasPrefix(rel, "node_modules/") || strings.Contains(rel, "/node_modules/") {
+		return nil
+	}
+	nestedManifest := path.Base(rel) == "package.json" && rel != "package.json"
+	keep := rel == "package.json" || nestedManifest || depSourceFile(rel)
+	if !keep {
+		return nil
+	}
+	if size > maxSourceBytes {
+		return errPackageUnread
+	}
+	r, err := open()
+	if err != nil {
+		return errPackageUnread
+	}
+	body, err := io.ReadAll(io.LimitReader(r, maxSourceBytes+1))
+	_ = r.Close()
+	if err != nil || int64(len(body)) > maxSourceBytes {
+		return errPackageUnread
+	}
+	sum := sha256.Sum256(body)
+	if again {
+		if u.read[rel] != sum {
+			return errPackageUnread
+		}
+		return nil
+	}
+	u.read[rel] = sum
+	switch {
+	case rel == "package.json":
+		u.manifest = body
+	case nestedManifest:
+		pkg.nested[path.Dir(rel)] = parsePkgManifest(body)
+	default:
+		stem := stripJSExt(rel)
+		u.byStem[stem] = append(u.byStem[stem], depFile{rel: rel, data: body})
+	}
+	return nil
+}
+
+// finish reads the manifest facts and orders the kept sources.
+func (u *packageUnpack) finish() (*depPackage, error) {
+	pkg := u.pkg
+	if u.manifest == nil {
 		return nil, errPackageUnread
 	}
-	pkg.manifest = parsePkgManifest(manifest)
+	pkg.manifest = parsePkgManifest(u.manifest)
 	if pkg.manifest == nil {
 		return nil, errPackageUnread
 	}
-	pkg.installScript, pkg.native = manifestFacts(manifest, pkg.files)
-	pkg.installTexts = installScriptTexts(manifest, pkg.files)
-	for _, stem := range slices.Sorted(maps.Keys(byStem)) {
-		pkg.sources = append(pkg.sources, stemSources(stem, byStem[stem])...)
+	pkg.installScript, pkg.native = manifestFacts(u.manifest, pkg.files)
+	pkg.installTexts = installScriptTexts(u.manifest, pkg.files)
+	for _, stem := range slices.Sorted(maps.Keys(u.byStem)) {
+		pkg.sources = append(pkg.sources, stemSources(stem, u.byStem[stem])...)
 	}
 	for _, f := range pkg.sources {
 		pkg.modules[f.rel] = f.module
+	}
+	return pkg, nil
+}
+
+// readInstalledPackage reads e's installed copy at its install path under buildDir, under the
+// tarball read's caps. The copy is e only when its manifest names e's name and version; one that
+// is absent, a symlink, over a cap, a native addon, or another package or version is
+// errPackageUnread. No link is followed, neither on the install path under buildDir nor inside
+// the copy, and nested node_modules are other entries.
+func readInstalledPackage(ctx context.Context, buildDir string, e *depEntry) (*depPackage, error) {
+	rel := filepath.FromSlash(e.path)
+	if !e.noIntegrity || !filepath.IsLocal(rel) {
+		return nil, errPackageUnread
+	}
+	root := buildDir
+	for _, c := range strings.Split(filepath.Clean(rel), string(filepath.Separator)) {
+		root = filepath.Join(root, c)
+		if fi, err := os.Lstat(root); err != nil || !fi.IsDir() {
+			return nil, errPackageUnread
+		}
+	}
+	u := newPackageUnpack(e)
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
+		if err != nil {
+			return errPackageUnread
+		}
+		rel, rerr := filepath.Rel(root, p)
+		if rerr != nil {
+			return errPackageUnread
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if d.Name() == "node_modules" && rel != "." {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		fi, ierr := d.Info()
+		if ierr != nil {
+			return errPackageUnread
+		}
+		return u.file(rel, fi.Size(), func() (io.ReadCloser, error) { return os.Open(p) })
+	})
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
+		return nil, errPackageUnread
+	}
+	var id struct {
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	if u.manifest == nil || json.Unmarshal(u.manifest, &id) != nil || id.Name != e.name || id.Version != e.version {
+		return nil, errPackageUnread
+	}
+	pkg, err := u.finish()
+	if err != nil {
+		return nil, err
+	}
+	if pkg.native {
+		// A compiled addon's installed copy holds what its install built, not what was
+		// published; it stays unread, as with no copy.
+		return nil, errPackageUnread
 	}
 	return pkg, nil
 }

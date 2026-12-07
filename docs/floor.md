@@ -39,7 +39,7 @@ schema, `Validate`) and fails the repository for any of these reasons:
 | Kind | Meaning |
 |---|---|
 | `ungrounded_not_exploitable` | A `not_exploitable` finding whose `evidence.basis` is empty or isn't one of `version_not_in_affected_range`, `vulnerable_symbol_absent`, `vulnerable_symbol_unreachable` or `static_refutation`. |
-| `ungrounded_disqualified` | A `disqualified` finding whose basis is something other than a version, symbol or intake basis. |
+| `ungrounded_disqualified` | A `disqualified` finding whose basis is something other than a version, symbol or intake basis, or that has no basis and isn't an intake disqualification (see below). |
 | `path_outside_module` | A Go `reachable_candidate` finding whose `call_path` has no frame under the finding's own module path, so the path belongs to another package instance (another major version of the module). Standard-library rows, rows with no package and rows with no recorded frames are exempt. One failure per row, naming it. |
 | `scan_truncated` | The scan hit its time limit (a `scan_cut_short` limit on the report), so some advisories weren't assessed. |
 | `advisory_capped` | The scan stopped one or more advisories at the per-advisory time limit (`advisory_time_limit` rows, or that note on the report), so those advisories have no verdict. Names each capped row. |
@@ -58,9 +58,17 @@ grounds. `evidence.detail` is human-readable text, not grounds.
 **`disqualified` findings.** On the version or symbol axis, the report carries that axis's basis
 (`trigger/assess.go`, `disqualBasis`), and floorcheck checks it. An intake disqualification
 carries its own basis, `advisory_ecosystem_mismatch` or `no_manifest_entry`, which says why the
-row is disqualified. No comparison was made, so there is nothing to check. (Reports written before
-this change carry no basis on these rows, which floorcheck treats the same way.) These findings are counted as unverifiable in the summary but
-don't fail the repository.
+row is disqualified. No comparison was made, so there is nothing to check. These findings are
+counted as unverifiable in the summary but don't fail the repository.
+
+Scanners through v0.6.0 wrote intake disqualifications with no basis and the grounds only in
+`evidence.detail`. An empty-basis `disqualified` counts as an intake disqualification only when its
+detail is one of the scanner's fixed intake lines (`report.DisqualBasisFromDetail`); reading the
+report restores its intake basis, and it is counted as unverifiable like any other. Any other
+`disqualified` with no basis names no grounds, including the scanner's catch-all row for a reason
+code it doesn't recognise ("disqualified on an axis that is neither a version nor a symbol
+comparison…"). `Validate` rejects such a report, so the repository fails as `malformed_report`;
+floorcheck's own grounds check would fail the row as `ungrounded_disqualified`.
 
 `undetermined` never fails a repository. It is the honest result when nothing was established, and
 the summary counts it and lists its most common `undetermined_reason` codes.
@@ -398,9 +406,8 @@ The job summary (and `floor-summary.md` in the artifact) starts with **PASS** or
 - **By language**: the number of targets per language across both lanes, how many passed, and the
   qualified findings (`reachable_candidate`, `malicious_package_present`) on each lane, counted
   once per alias set per repository, so a finding filed under PYSEC, CVE and GHSA ids counts once.
-  A language marked **no target** has no demo repository yet. Today that is `kotlin`, `dotnet`,
-  `cfamily` and `rust`.
-  There is no .NET, Kotlin or Rust target today.
+  A language marked **no target** has no demo repository yet. Today that is Kotlin, .NET, C/C++
+  and Rust.
 - **By repo**: one row per target. The columns are the Assay commit the scanner was built from, the
   corpus policy, verdict counts, the qualified alias sets, the three most common `undetermined_reason` codes, whether the
   scan was truncated, how long the scan took, and the result.

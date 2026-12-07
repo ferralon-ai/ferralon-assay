@@ -115,6 +115,12 @@ func writeLeftPadApp(t *testing.T, npmrc string) string {
 // and returns the published Report, the run's exit error and the caches the lane was handed.
 func scanJS(t *testing.T, dir, mode, cache, timeout string) (*report.Report, error, []string) {
 	t.Helper()
+	return scanJSAdvisory(t, dir, mode, cache, timeout, "FERRALON-JS-DEP-0001")
+}
+
+// scanJSAdvisory is scanJS assessing the advisory id instead, with opts added to the run's.
+func scanJSAdvisory(t *testing.T, dir, mode, cache, timeout, id string, opts ...pipeline.AssessOption) (*report.Report, error, []string) {
+	t.Helper()
 	t.Setenv(envDependencyCode, "")
 	t.Setenv(envDependencyCache, "")
 	t.Setenv(envDependencyUncredCache, "")
@@ -123,7 +129,7 @@ func scanJS(t *testing.T, dir, mode, cache, timeout string) (*report.Report, err
 	npmrcEnv := ""
 	f := &runFlags{depCode: &mode, depCache: &cache, depUncredCache: new(string), depNPMRCEnv: &npmrcEnv, depTimeout: &timeout}
 	p := &inProcessJS{}
-	opts := []pipeline.AssessOption{pipeline.WithPlugin(p)}
+	opts = append([]pipeline.AssessOption{pipeline.WithPlugin(p)}, opts...)
 	depOpt, err := f.dependencyCodeOption()
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +141,7 @@ func scanJS(t *testing.T, dir, mode, cache, timeout string) (*report.Report, err
 		Subject: trigger.Subject{Repo: "app", Revision: "main", ResolvedCommit: "abc123"},
 		Codebase: assessment.CodebaseRef{Repo: "app", Revision: "main",
 			Acquisition: assessment.Acquisition{Mode: "vendored_repro", Path: dir}},
-		Advisories:    []assessment.VulnRef{{ID: "FERRALON-JS-DEP-0001", Source: "corpus"}},
+		Advisories:    []assessment.VulnRef{{ID: id, Source: "corpus"}},
 		AssessOptions: opts,
 	})
 	if err != nil {

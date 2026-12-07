@@ -350,12 +350,7 @@ func (b builtGraph) report(buildDir string) {
 // result renders the build as a sorted, deterministic CallGraphResult.
 func (g *graphBuild) result(part plugin.Partiality) plugin.CallGraphResult {
 	edges := append([]plugin.CallEdge(nil), g.edges...)
-	sort.Slice(edges, func(i, j int) bool {
-		if edges[i].Caller.SCIP != edges[j].Caller.SCIP {
-			return edges[i].Caller.SCIP < edges[j].Caller.SCIP
-		}
-		return edges[i].Callee.SCIP < edges[j].Callee.SCIP
-	})
+	sortEdges(edges)
 	unresolved := append([]plugin.UnresolvedCall(nil), g.unresolved...)
 	sortUnresolved(unresolved)
 	return plugin.CallGraphResult{
@@ -366,6 +361,16 @@ func (g *graphBuild) result(part plugin.Partiality) plugin.CallGraphResult {
 		Unresolved: unresolved,
 		Escaped:    sortedSymbols(g.escaped),
 	}
+}
+
+// sortEdges orders edges by caller, then callee.
+func sortEdges(edges []plugin.CallEdge) {
+	sort.Slice(edges, func(i, j int) bool {
+		if edges[i].Caller.SCIP != edges[j].Caller.SCIP {
+			return edges[i].Caller.SCIP < edges[j].Caller.SCIP
+		}
+		return edges[i].Callee.SCIP < edges[j].Callee.SCIP
+	})
 }
 
 // sortedSymbols renders a set of SCIP ids as symbols in id order.

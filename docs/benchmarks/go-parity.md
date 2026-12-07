@@ -2,7 +2,7 @@
 
 This benchmark compares Assay's Go verdicts with govulncheck's on four open-source repositories. It asks one question. Of the advisories govulncheck marks `not_affected`, how many does Assay clear, and why does Assay leave each of the others uncleared? Its scoring also checks that Assay never clears an advisory that govulncheck finds reachable at the symbol level. In the run below, Assay assessed none of those advisories, so that check is not exercised (see Results).
 
-Every input below is pinned. The `not_affected` denominators and the symbol-reachable sets come from the pinned inputs and reproduce exactly. Which advisories Assay reaches before its scan time limit depends on how fast the runner is, so the cleared and cut-short counts vary between runs and between runners.
+Every input below is pinned, but one of them is not published: the govulncheck database snapshot. The run's raw reports are not published either. Rerunning these commands reproduces the method, not these numbers. Against the current database, the `not_affected` denominators and the symbol-reachable sets will differ. Which advisories Assay reaches before its scan time limit also depends on how fast the runner is, so the cleared and cut-short counts vary between runs and between runners.
 
 ## Pins
 
@@ -10,7 +10,7 @@ Every input below is pinned. The `not_affected` denominators and the symbol-reac
 |---|---|
 | Assay | ferralon-assay `fb239aa27be1092cb919afcaf8754ba8665eb6fa` |
 | govulncheck | `golang.org/x/vuln/cmd/govulncheck@v1.10.0` |
-| govulncheck database | a snapshot of `https://vuln.go.dev/vulndb.zip`, sha256 `a71565a40a0bd2bf5b1b46bcc333df3c4645ea7543c559d87350889c35702674`. Its `index/db.json` `modified` is `2026-11-24T15:56:00Z`. That URL serves the current database, so a later download will not match this hash. The snapshot is unzipped into a directory and read with `-db file://`. |
+| govulncheck database | a snapshot of `https://vuln.go.dev/vulndb.zip`, sha256 `a71565a40a0bd2bf5b1b46bcc333df3c4645ea7543c559d87350889c35702674`. Its `index/db.json` `modified` is `2026-11-24T15:56:00Z`. That URL serves the current database, so a later download will not match this hash, and the snapshot itself is not published. The snapshot is unzipped into a directory and read with `-db file://`. |
 | Advisory corpus | `ferralon-ai/vulnerability-corpus@corpus-82421d783b11`, policy `full`. The bundle `full.jsonl.gz` has 169100 advisories, sha256 `1def2cd93f0c8ec52a5ac5e274aeec9be34d9d4cc651ac044626f62e0fd97485`. |
 | Build target | linux/amd64, `./...` from the repository root, cgo on, `GOTOOLCHAIN=local` |
 | Assay limits | defaults: a 15m scan time limit (`SCAN_TIMEOUT=15m`), of which 90s is held back for publishing the report, leaving 13m30s for analysis. The per-advisory cap is a third of the scan limit, 5m. |

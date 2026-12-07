@@ -11,7 +11,10 @@ moves the finding.
 `workflow_dispatch` with a `fixtures` selector (empty runs all of them): it builds the scanner and
 `floorcheck` once, then runs one matrix job per fixture. Each job installs the runtimes the fixture's
 `scenario.yaml` pins, and the Debian packages its `build.apt` names (C headers a cgo build needs).
-Locally, `floorcheck run <fixture>… --out DIR` does the same scan and
+The scanner's version stamp is `<ref>-<sha12>`, where `<ref>` is the branch or tag the run
+started on (characters outside `A-Za-z0-9._-` become `-`); on `main` it is `main-<sha12>`. A run on any
+ref other than `main` also opens its job summary with a `Ref:` line naming it; a `main` run's summary
+has no such line. Locally, `floorcheck run <fixture>… --out DIR` does the same scan and
 comparison. A fixture passes when its scan is complete, every advisory it carries was assessed, and
 every finding meets its floor. A worse verdict is a regression (exit 1); a scan that failed, was cut
 short or left an advisory unassessed is incomplete (exit 2).

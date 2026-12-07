@@ -910,8 +910,9 @@ func (gs *globalScope) plainObject(clean []rune, name string, i int) bool {
 
 // rebound reports whether the name at [at, next) may be given a new value other than by a
 // plain assignment: the head of a for-in or for-of, or an entry of a bracket that is
-// assigned from or iterated. A member read or an object key is never rebound. bi is clean's
-// bracket index.
+// assigned from or iterated. A member read or an object key is never rebound, nor is a name
+// inside a computed member access (dst[k] = src[k]): that bracket is skipped and the walk
+// goes on outward. bi is clean's bracket index.
 func rebound(clean []rune, bi *bracketIndex, at, next int) bool {
 	n := len(clean)
 	if b := skipSpaceBack(clean, at-1); b >= 0 && clean[b] == '.' {
@@ -925,6 +926,9 @@ func rebound(clean []rune, bi *bracketIndex, at, next int) bool {
 		return true
 	}
 	for o := bi.enclosingOpen(at); o >= 0 && (clean[o] == '[' || clean[o] == '{'); o = bi.enclosingOpen(o) {
+		if clean[o] == '[' && memberBracket(clean, bi, o) {
+			continue
+		}
 		q := skipSpace(clean, bi.closeOf(o)+1)
 		if q < n && clean[q] == '=' && !(q+1 < n && (clean[q+1] == '=' || clean[q+1] == '>')) {
 			return true
@@ -932,6 +936,59 @@ func rebound(clean []rune, bi *bracketIndex, at, next int) bool {
 		if w, _ := peekWord(clean, q); w == "of" || w == "in" {
 			return true
 		}
+	}
+	return false
+}
+
+// bracketKeywords are the words after which a [ opens an array literal or a pattern, never a
+// member access: the operators and statements that take an expression next (return, yield,
+// await, typeof, void, delete, throw, case, in, of, new, else, do, instanceof, default,
+// extends), the declarations that take a binding pattern (var, let, const), and the
+// statements a line break ends, after which a [ starts a new statement (break, continue,
+// debugger).
+var bracketKeywords = map[string]bool{
+	"return": true, "yield": true, "await": true, "typeof": true, "void": true, "delete": true,
+	"throw": true, "case": true, "in": true, "of": true, "new": true, "else": true, "do": true,
+	"instanceof": true, "default": true, "extends": true, "var": true, "let": true,
+	"const": true, "break": true, "continue": true, "debugger": true,
+}
+
+// memberBracket reports whether the [ at o opens a computed member access (a[k], f()[k],
+// a?.[k]) rather than an array literal or pattern: the rune before it ends an expression —
+// an identifier or number that is not one of bracketKeywords (a word read as a property
+// name, o.default[k], is never a keyword), a ] or the ?. of an optional chain, or a ) other
+// than the one closing the head of an if, while, for or with, after which a statement
+// starts. A } may end a block, so it never counts.
+func memberBracket(clean []rune, bi *bracketIndex, o int) bool {
+	b := skipSpaceBack(clean, o-1)
+	if b < 0 {
+		return false
+	}
+	switch c := clean[b]; {
+	case c == ']':
+		return true
+	case c == '.':
+		return b > 0 && clean[b-1] == '?'
+	case c == ')':
+		po := bi.enclosingOpen(b)
+		if po < 0 {
+			return true
+		}
+		w, s := wordBefore(clean, skipSpaceBack(clean, po-1))
+		if w == "await" {
+			w, _ = wordBefore(clean, skipSpaceBack(clean, s-1))
+		}
+		switch w {
+		case "if", "while", "for", "with":
+			return false
+		}
+		return true
+	case isIdentPart(c):
+		w, s := wordBefore(clean, b)
+		if d := skipSpaceBack(clean, s-1); d >= 0 && clean[d] == '.' && !(d > 0 && clean[d-1] == '.') {
+			return true
+		}
+		return !bracketKeywords[w]
 	}
 	return false
 }

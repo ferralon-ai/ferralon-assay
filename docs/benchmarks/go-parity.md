@@ -95,7 +95,7 @@ PATH=$COSIGN:$PATH DEST=$FETCH CORPUS_REPO=ferralon-ai/vulnerability-corpus CORP
 mkdir -p $BIN/corpus && mv $FETCH/full.jsonl.gz $FETCH/signals.json.gz $BIN/corpus/
 ```
 
-These binaries were built in the image above, so the sha256 values reproduce only from that build:
+These binaries were built in the image above, and the sha256 values are from that build:
 
 | Binary | sha256 |
 |---|---|
@@ -142,7 +142,7 @@ Both tools exited 0 on all four repositories. Assay took 4 to 11 minutes per rep
 
 - Assay cleared 70 of the 121 `not_affected` rows it assessed. Every clear is `not_exploitable` on the basis `vulnerable_symbol_absent`: the package that holds the vulnerable symbol is not imported by the build.
 - All 70 clears are rows govulncheck justifies as `vulnerable_code_not_present`, 70 of the 77 such rows. The 44 assessed rows govulncheck justifies as `vulnerable_code_not_in_execute_path` are `undetermined`; the next section names the reason on each.
-- Five statements have no Assay row for that module, and are not assessed. GO-2024-2631 names `gopkg.in/square/go-jose.v2` in all four repositories, and the corpus maps that advisory only to the go-jose v3 and v4 modules. On kubeedge, GO-2026-6778 names `github.com/docker/distribution`, and Assay's row names `github.com/distribution/distribution/v3`.
+- Five statements have no Assay row for that module, and are not assessed. GO-2024-2631 names `gopkg.in/square/go-jose.v2` in all four repositories, and Assay's rows for that advisory name the go-jose v3 and v4 modules. On kubeedge, GO-2026-6778 names `github.com/docker/distribution`, and Assay's row names `github.com/distribution/distribution/v3`.
 
 **Safety check: zero.** Assay cleared none of the 209 advisory and module pairs govulncheck finds symbol-reachable.
 - 187 are `reachable_candidate` in Assay on the same module.
@@ -151,7 +151,7 @@ Both tools exited 0 on all four repositories. Assay took 4 to 11 minutes per rep
 
 ## Reasons on uncleared rows
 
-Each of the 51 assessed rows Assay does not clear is `undetermined` with a named reason:
+Each of the 51 assessed rows Assay does not clear is `undetermined` with a named reason. The [operator guide](../operator-guide.md#undetermined-reasons) defines each reason.
 
 | Reason | alist | kubeedge | netbird | casdoor | Total |
 |---|---|---|---|---|---|
@@ -184,4 +184,4 @@ Most of Assay's rows match no govulncheck statement for the same advisory and mo
 
 - 36 of the 1337 disqualified rows are advisories absent from the database snapshot (alist 3, kubeedge 16, netbird 9, casdoor 8).
 - The two `reachable_candidate` rows are GO-2026-6974, which Assay attributes to `go.opentelemetry.io/otel/sdk` and govulncheck to `go.opentelemetry.io/otel/trace`.
-- Of Assay's 189 `reachable_candidate` rows, 18 trace attacker-controlled input from a named entry point: alist 8 and kubeedge 1 from HTTP routes, netbird 8 from gRPC handlers, and casdoor 1. The rest show a call path only.
+- Of Assay's 189 `reachable_candidate` rows, 18 trace attacker-controlled input from a named entry point: alist 8, kubeedge 1 and casdoor 1 from HTTP routes, and netbird 8 from gRPC handlers. The rest show a call path only.

@@ -129,7 +129,7 @@ func ResolveDependencySymbols(ctx context.Context, req plugin.ResolveSymbolsRequ
 		return out, nil
 	}
 
-	graph, err := callGraphFor(ctx, req.BuildDir, req.DependencyCache, false)
+	graph, err := callGraphFor(ctx, req.BuildDir, req.DependencyCache, req.Strict)
 	if err != nil {
 		return plugin.SymbolResolutionResult{}, err
 	}

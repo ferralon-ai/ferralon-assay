@@ -61,3 +61,18 @@ func TestBothSurfaces_AssumptionDetailNotRendered(t *testing.T) {
 		}
 	}
 }
+
+// The installed-copy assumption names what was read and that nothing clears on it, from its code
+// alone: its Detail lists package names the scanned lockfile supplied.
+func TestBothSurfaces_InstalledCopyAssumption(t *testing.T) {
+	r := goScanReport(report.PartialityNote{Reason: plugin.AnnotationInstalledCopyUnpinned, Ecosystem: "npm", Detail: "1 lock entry records no integrity hash ([x](https://example.invalid)@1.0.0)"})
+	const line = "npm: Packages the lockfile records with no integrity hash were read from their installed copies in the build tree, which the lockfile does not pin; a reported path may run through that code, and no verdict is cleared on it."
+	for name, s := range bothSurfaces(t, r) {
+		if !strings.Contains(s, assumptionsLabel) || !strings.Contains(s, line) {
+			t.Errorf("%s: missing %q\n---\n%s", name, line, s)
+		}
+		if strings.Contains(s, "example.invalid") {
+			t.Errorf("%s: Detail reached the comment\n---\n%s", name, s)
+		}
+	}
+}

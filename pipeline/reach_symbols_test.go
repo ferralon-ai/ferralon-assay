@@ -67,7 +67,12 @@ func TestReachability_AskedAboutEveryResolvedSink(t *testing.T) {
 // strictSeenPlugin records the strict mode each analysis request carries.
 type strictSeenPlugin struct {
 	multiSinkPlugin
-	graph *bool
+	graph, symbols *bool
+}
+
+func (p strictSeenPlugin) ResolveDependencySymbols(ctx context.Context, req plugin.ResolveSymbolsRequest) (plugin.SymbolResolutionResult, error) {
+	*p.symbols = req.Strict
+	return p.multiSinkPlugin.ResolveDependencySymbols(ctx, req)
 }
 
 func (p strictSeenPlugin) CallGraph(ctx context.Context, req plugin.CallGraphRequest) (plugin.CallGraphResult, error) {
@@ -75,18 +80,22 @@ func (p strictSeenPlugin) CallGraph(ctx context.Context, req plugin.CallGraphReq
 	return p.multiSinkPlugin.CallGraph(ctx, req)
 }
 
-// TestReachability_StrictReachesLane: WithStrict reaches the lane on the call-graph and
-// reachability requests reachability_ingress sends, so a lane declares a limit in place of an
-// assumption; without it neither request asks for strict mode.
+// TestReachability_StrictReachesLane: WithStrict reaches the lane on the symbol request
+// symbol_mapping sends and the call-graph and reachability requests reachability_ingress sends, so
+// a lane declares a limit in place of an assumption; without it no request asks for strict mode.
 func TestReachability_StrictReachesLane(t *testing.T) {
 	for _, strict := range []bool{false, true} {
 		var seen plugin.ReachabilityRequest
-		var graph bool
-		p := strictSeenPlugin{multiSinkPlugin: multiSinkPlugin{seen: &seen}, graph: &graph}
+		var graph, symbols bool
+		p := strictSeenPlugin{multiSinkPlugin: multiSinkPlugin{seen: &seen}, graph: &graph, symbols: &symbols}
 		var stage reachabilityIngress
+		var mapping symbolMapping
 		for _, s := range AssessStages(WithPlugin(p), WithStrict(strict)) {
-			if r, ok := s.(reachabilityIngress); ok {
+			switch r := s.(type) {
+			case reachabilityIngress:
 				stage = r
+			case symbolMapping:
+				mapping = r
 			}
 		}
 		if stage.strict != strict {
@@ -95,14 +104,14 @@ func TestReachability_StrictReachesLane(t *testing.T) {
 		store := artifact.NewMemStore()
 		c := &assessment.Assessment{ID: "case-strict"}
 		c.Request.Vulnerability = assessment.VulnRef{ID: "FERRALON-APP-SSRF-0001", Source: "osv"}
-		if err := (symbolMapping{plugin: p}).Run(context.Background(), c, store); err != nil {
+		if err := mapping.Run(context.Background(), c, store); err != nil {
 			t.Fatalf("symbol_mapping: %v", err)
 		}
 		if err := stage.Run(context.Background(), c, store); err != nil {
 			t.Fatalf("reachability_ingress: %v", err)
 		}
-		if seen.Strict != strict || graph != strict {
-			t.Errorf("WithStrict(%v): reachability request strict = %v, call graph request strict = %v", strict, seen.Strict, graph)
+		if seen.Strict != strict || graph != strict || symbols != strict {
+			t.Errorf("WithStrict(%v): reachability request strict = %v, call graph request strict = %v, symbol request strict = %v", strict, seen.Strict, graph, symbols)
 		}
 	}
 }

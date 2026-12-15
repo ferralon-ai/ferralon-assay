@@ -214,6 +214,11 @@ const (
 	PartialReasonUnresolvedModule         = PartialReasonRelationshipUnexpressed + ":unresolved_module"     // static relative specifier naming no in-tree source module (native addon, build-generated file), or a process.dlopen load; its code runs on load but is never read
 	PartialReasonEvaluatedCode            = PartialReasonRelationshipUnexpressed + ":evaluated_code"        // code built from a string at run time (eval, new Function); never read, so its calls and loads are never seen
 
+	// PartialReasonInstalledCopyUnpinned is a package the lock records with no integrity hash, whose
+	// installed copy in the build tree was read for findings. The lockfile does not pin that copy, so
+	// it bounds nothing: the package keeps the limit an unread one has, under this reason.
+	PartialReasonInstalledCopyUnpinned = PartialReasonRelationshipUnexpressed + ":installed_copy_unpinned"
+
 	// PartialReasonUnlistedSites is set on a CallGraphResult if and only if at least one call or
 	// load the lane declined to connect is missing from CallGraphResult.Unresolved: the body of
 	// evaluated code, a source file the lane could not read, a skipped construct, a limit the lane
@@ -424,6 +429,9 @@ type ResolveSymbolsRequest struct {
 	// DependencyCache is a store of lock-pinned dependency tarballs the host verified for this
 	// build. A lane that reads dependency code reads it only from there; empty, none is read.
 	DependencyCache string `json:"dependency_cache,omitempty"`
+	// Strict asks for strict mode, as on CallGraphRequest: a lane resolves the symbols over no
+	// code it would read only under an assumption it names in an Annotation.
+	Strict bool `json:"strict,omitempty"`
 }
 
 // ResolveVersionsRequest carries the advisory's dependency coordinate whose declared
@@ -506,6 +514,11 @@ const AnnotationAssumptionPrefix = "assumption:"
 // rule does not read as a script surface and nothing in the build invokes: the result assumes
 // the command is not active.
 const AnnotationInstallSurfaceInactive = AnnotationAssumptionPrefix + "install_surface_inactive"
+
+// AnnotationInstalledCopyUnpinned is the reason for code read from the installed copy of a package
+// the lock records with no integrity hash (PartialReasonInstalledCopyUnpinned): a reported path may
+// run through that code, which the lockfile does not pin; no clear rests on it.
+const AnnotationInstalledCopyUnpinned = AnnotationAssumptionPrefix + "installed_copy_unpinned"
 
 // Annotation is one assumption a result rests on. Reason is an AnnotationAssumptionPrefix
 // reason; Path is where it applies, relative to the build and slash-separated, with ":" and a

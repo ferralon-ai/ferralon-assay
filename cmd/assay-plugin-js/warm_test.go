@@ -126,8 +126,8 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 		steps    int
 	}{
 		{"plain", false, nil, 5},
-		{"strict", true, nil, 6},
-		{"override, strict", true, &override, 7},
+		{"strict", true, nil, 5},
+		{"override, strict", true, &override, 6},
 		{"override, not strict", false, &override, 6},
 	} {
 		t.Run(scan.name, func(t *testing.T) {
@@ -143,7 +143,7 @@ func TestWarmRunCacheKeyParityOverTheWire(t *testing.T) {
 						{Op: plugin.OpResolveVersions, ResolveVersions: &plugin.ResolveVersionsRequest{BuildDir: dir, Coordinate: adv.pkg, Strict: scan.strict}},
 						{Op: plugin.OpResolveVersionsBatch, ResolveVersionsBatch: &plugin.ResolveVersionsBatchRequest{BuildDir: dir, Coordinates: []string{adv.purl, "qs"}, Strict: scan.strict}},
 						{Op: plugin.OpResolveSymbols, ResolveSymbols: &plugin.ResolveSymbolsRequest{BuildDir: dir, GoWork: "go.work", PURL: adv.purl, AdvisorySymbols: []string{adv.symbol},
-							VulnID: adv.vulnID, TargetEnv: adv.env, Package: adv.pkg, PackageVersions: []string{"6.7.0"}, DependencyCache: depCache}},
+							VulnID: adv.vulnID, TargetEnv: adv.env, Package: adv.pkg, PackageVersions: []string{"6.7.0"}, DependencyCache: depCache, Strict: scan.strict}},
 						{Op: plugin.OpCallGraph, CallGraph: &plugin.CallGraphRequest{BuildDir: dir, GoWork: "go.work", Algorithm: "cha", DependencyCache: depCache, Strict: scan.strict}},
 						{Op: plugin.OpReachability, Reachability: &plugin.ReachabilityRequest{BuildDir: dir, VulnID: adv.vulnID, Symbols: []string{adv.symbol}, Package: adv.pkg,
 							TargetEnv: adv.env, DependencyCache: depCache, LibraryEntrypoints: &plugin.LibraryEntrypoints{}, EntryOverride: scan.override, Strict: scan.strict}},

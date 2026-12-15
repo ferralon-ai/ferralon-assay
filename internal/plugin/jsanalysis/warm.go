@@ -18,8 +18,8 @@ import (
 //
 // The "callgraph" entries are filled through callGraphAndClosure:
 //
-//   - no override, non-strict: ResolveDependencySymbols for an npm advisory;
-//   - no override, req.Strict: CallGraph, ComputeTaint and the host's shared call-graph fill;
+//   - no override, req.Strict: ResolveDependencySymbols for an npm advisory, CallGraph, ComputeTaint
+//     and the host's shared call-graph fill;
 //   - req.EntryOverride, req.Strict: Reachability.
 //
 // Without a dependency cache every advisory builds its graph uncached, so no graph is warmed.
@@ -54,10 +54,7 @@ func WarmRunCache(ctx context.Context, req plugin.WarmRunCacheRequest) (plugin.W
 		_, _, err := callGraphAndClosure(ctx, req.BuildDir, req.DependencyCache, override, strict)
 		step("callgraph", err)
 	}
-	fill(nil, false)
-	if req.Strict {
-		fill(nil, true)
-	}
+	fill(nil, req.Strict)
 	override, err := entryOverrideOf(req.EntryOverride)
 	if err != nil {
 		step("callgraph", err)

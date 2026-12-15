@@ -108,11 +108,11 @@ func Reachability(ctx context.Context, req plugin.ReachabilityRequest) (plugin.R
 		refutation.Assumptions = append(slices.Clone(refutation.Assumptions), overrideAssumption(override.Input, closure.Removed))
 	}
 	if len(reasons) == 0 && len(cg.Partiality.Scoped) == 0 {
-		return plugin.ReachabilityResult{Partiality: plugin.Complete(), Paths: paths, Refutation: refutation, EntryRoots: entryRoots}, nil
+		return plugin.ReachabilityResult{Partiality: plugin.Complete(), Paths: paths, Refutation: refutation, EntryRoots: entryRoots, Annotations: cg.Annotations}, nil
 	}
 	part := plugin.Partial(sortedReasons(reasons)...)
 	part.Scoped = cg.Partiality.Scoped
-	return plugin.ReachabilityResult{Partiality: part, Paths: paths, Refutation: refutation, EntryRoots: entryRoots}, nil
+	return plugin.ReachabilityResult{Partiality: part, Paths: paths, Refutation: refutation, EntryRoots: entryRoots, Annotations: cg.Annotations}, nil
 }
 
 // ingressFirstPath finds the shortest path to sink from a discovered ingress, falling back

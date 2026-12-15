@@ -75,7 +75,7 @@ func (a warmAdvisory) run(t *testing.T, ctx context.Context, dir, depCache strin
 		}},
 		{"ResolveDependencySymbols", func() error {
 			_, err := ResolveDependencySymbols(ctx, plugin.ResolveSymbolsRequest{BuildDir: dir, GoWork: a.goWork, VulnID: a.vulnID, PURL: a.purl, AdvisorySymbols: []string{a.symbol},
-				TargetEnv: a.targetEnv, Package: a.pkg, PackageVersions: a.versions, DependencyCache: depCache})
+				TargetEnv: a.targetEnv, Package: a.pkg, PackageVersions: a.versions, DependencyCache: depCache, Strict: scan.strict})
 			return err
 		}},
 		{"CallGraph", func() error {
@@ -176,9 +176,9 @@ func TestWarmRunCacheSteps(t *testing.T) {
 	}{
 		{name: "no dependency cache", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, Strict: true, EntryOverride: override}, want: []string{"callgraph=" + plugin.WarmSkipped}},
 		{name: "plain", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache}, want: []string{graphStored}, wantStore: 1},
-		{name: "strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: true}, want: []string{graphStored, graphStored}, wantStore: 2},
+		{name: "strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: true}, want: []string{graphStored}, wantStore: 1},
 		{name: "override, strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, Strict: true, EntryOverride: override},
-			want: []string{graphStored, graphStored, graphStored}, wantStore: 3},
+			want: []string{graphStored, graphStored}, wantStore: 2},
 		{name: "override, not strict", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, EntryOverride: override},
 			want: []string{graphStored, graphStored}, wantStore: 2},
 		{name: "override that removes nothing", req: plugin.WarmRunCacheRequest{BuildDir: f.dir, DependencyCache: depCache, EntryOverride: &plugin.EntryOverride{Lane: plugin.EntryLaneJS}},
@@ -230,11 +230,11 @@ func TestWarmRunCacheRefusesOverride(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := stepsOf(res), append(slices.Clone(buildSteps), graphStored, graphStored, "callgraph=failed"); !slices.Equal(got, want) {
+	if got, want := stepsOf(res), append(slices.Clone(buildSteps), graphStored, "callgraph=failed"); !slices.Equal(got, want) {
 		t.Fatalf("steps %+v, want %v", res.Steps, want)
 	}
-	if n := len(entriesOf(t, cacheDir, []string{"callgraph"})); n != 2 {
-		t.Errorf("stored %d call graphs, want the 2 an override does not key", n)
+	if n := len(entriesOf(t, cacheDir, []string{"callgraph"})); n != 1 {
+		t.Errorf("stored %d call graphs, want the 1 an override does not key", n)
 	}
 }
 
@@ -251,7 +251,7 @@ func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := stepsOf(res), []string{"index=failed", "ingresses=failed", "buildpackages=failed", "versions=failed", "callgraph=failed", "callgraph=failed"}; !slices.Equal(got, want) {
+	if got, want := stepsOf(res), []string{"index=failed", "ingresses=failed", "buildpackages=failed", "versions=failed", "callgraph=failed"}; !slices.Equal(got, want) {
 		t.Fatalf("steps %+v: want every fill of a missing build to fail, %v", res.Steps, want)
 	}
 	if got := entriesOf(t, cacheDir, warmedKinds); len(got) != 0 {
@@ -263,7 +263,7 @@ func TestWarmRunCacheFailureStoresNothing(t *testing.T) {
 	}
 	counts := countComputes(t)
 	req := qsAdvisory
-	req.BuildDir, req.DependencyCache = dir, depCache
+	req.BuildDir, req.DependencyCache, req.Strict = dir, depCache, true
 	if _, err := ResolveDependencySymbols(ctx, req); err != nil {
 		t.Fatal(err)
 	}

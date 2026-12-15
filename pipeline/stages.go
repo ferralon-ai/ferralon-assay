@@ -236,7 +236,7 @@ func AssessStages(opts ...AssessOption) []Stage {
 		stages = append(stages, dependencyAcquisition{acq: cfg.DependencyAcquisition, plugin: cfg.Plugin})
 	}
 	return append(stages,
-		symbolMapping{plugin: cfg.Plugin, skipDisqualified: cfg.SkipDisqualifiedAnalysis, deps: cfg.DependencyAcquisition},
+		symbolMapping{plugin: cfg.Plugin, skipDisqualified: cfg.SkipDisqualifiedAnalysis, deps: cfg.DependencyAcquisition, strict: cfg.Strict},
 		cfg.reachabilityStage(),
 		exposureFootprintStage{},
 	)
@@ -3087,6 +3087,7 @@ type symbolMapping struct {
 	plugin           plugin.LanguagePlugin
 	skipDisqualified bool
 	deps             *dependencyAcquirer
+	strict           bool
 }
 
 func (symbolMapping) Name() string              { return "symbol_mapping" }
@@ -3113,6 +3114,7 @@ func (s symbolMapping) Run(ctx context.Context, c *assessment.Assessment, store 
 			VulnID:          c.Request.Vulnerability.ID,
 			PURL:            purl,
 			AdvisorySymbols: advisorySymbols,
+			Strict:          s.strict,
 		}
 		if dc := s.deps.cacheFor(store, c.ID); dc != "" {
 			req.DependencyCache = dc

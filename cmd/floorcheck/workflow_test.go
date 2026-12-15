@@ -187,12 +187,19 @@ func needTools(t *testing.T, tools ...string) {
 	}
 }
 
-// runScript runs script under bash in dir with env added, and returns its exit code.
+// runScript runs script under bash in dir with env added, and returns its exit code. The GITHUB_*
+// variables of the process running the tests are dropped (CI sets GITHUB_REF_NAME to the PR's merge
+// ref), so a script sees only those a test sets.
 func runScript(t *testing.T, dir, script string, env ...string) (int, string) {
 	t.Helper()
 	cmd := exec.Command("bash", "-c", script)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), env...)
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "GITHUB_") {
+			cmd.Env = append(cmd.Env, kv)
+		}
+	}
+	cmd.Env = append(cmd.Env, env...)
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
 	if errors.As(err, &ee) {
@@ -404,6 +411,59 @@ func TestFloorWorkflowSummaryLoneArtifact(t *testing.T) {
 	}
 	if code, out := runScript(t, dir, script, "MATRIX="+string(matrix), "GITHUB_STEP_SUMMARY="+filepath.Join(dir, "step.md")); code != 0 {
 		t.Errorf("exit %d, want 0\n%s", code, out)
+	}
+}
+
+// TestFloorWorkflowSummaryRef: a run on a ref other than main names it, sanitized as the scanner's
+// version stamp is, on a Ref: line right after the headline; a main run has no such line.
+func TestFloorWorkflowSummaryRef(t *testing.T) {
+	needTools(t, "bash", "jq", "comm")
+	script := stepRun(t, "summary", "GITHUB_STEP_SUMMARY")
+	sanitize := []string{`ref="${GITHUB_REF_NAME:-main}"`, `ref="${ref//[^A-Za-z0-9._-]/-}"`}
+	build := stepRun(t, "plan", "brand.Version")
+	for _, s := range append(sanitize, "brand.Version=${ref}-${GITHUB_SHA::12}") {
+		if !strings.Contains(build, s) {
+			t.Errorf("the build step lacks %q: the stamp must be <ref>-<sha12>, sanitized as the summary's Ref: line", s)
+		}
+	}
+	for _, s := range sanitize {
+		if !strings.Contains(script, s) {
+			t.Errorf("the summary lacks %q: the Ref: line must be sanitized as the stamp", s)
+		}
+	}
+	for _, tc := range []struct{ env, want string }{
+		{"GITHUB_REF_NAME=release/v0.7", "Ref: `release-v0.7`"},
+		{"GITHUB_REF_NAME=main", ""},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			dir := t.TempDir()
+			d := filepath.Join(dir, "floor-observations", "floor-obs-a")
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			data, err := json.Marshal(RunSummary{Schema: "x", Fixtures: []FixtureSummary{{Fixture: "a", Outcome: OutcomePass, Counts: Counts{Met: 1}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(d, "summary.json"), data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			md := filepath.Join(dir, "step.md")
+			if code, out := runScript(t, dir, script, `MATRIX={"include":[{"name":"a"}]}`, "GITHUB_STEP_SUMMARY="+md, tc.env); code != 0 {
+				t.Fatalf("exit %d, want 0\n%s", code, out)
+			}
+			got, _ := os.ReadFile(md)
+			lines := strings.SplitN(string(got), "\n", 4)
+			if len(lines) < 4 || !strings.HasPrefix(lines[0], "## ") || !strings.Contains(lines[0], "Floor run pass: ") {
+				t.Fatalf("the summary does not open on the headline:\n%s", got)
+			}
+			if tc.want != "" && lines[2] != tc.want {
+				t.Errorf("the line after the headline is %q, want %q:\n%s", lines[2], tc.want, got)
+			}
+			if tc.want == "" && strings.Contains(string(got), "Ref:") {
+				t.Errorf("a main run's summary has a Ref: line:\n%s", got)
+			}
+		})
 	}
 }
 

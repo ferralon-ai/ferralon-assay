@@ -7,12 +7,18 @@ pinned by sha256). Its `expect.yaml` lists the expected finding per advisory: th
 and the weakest verdict that still counts as met. Expectations change only by hand, in the PR that
 moves the finding.
 
-`.github/workflows/floor.yml` runs every fixture nightly on `main`, and by hand through
-`workflow_dispatch` with a `fixtures` selector (empty runs all of them): it builds the scanner and
+`.github/workflows/floor.yml` runs every fixture on its own nightly schedule, which GitHub fires on
+`main` only, and by hand through `workflow_dispatch` with a `fixtures` selector (empty runs all of
+them). A second nightly, `.github/workflows/floor-nightly-release.yml`, starts `floor.yml` on the
+branch or tag named by the `FLOOR_RELEASE_REF` repository variable (Settings → Secrets and variables
+→ Actions → Variables); with the variable empty, or a ref it cannot confirm, it starts nothing and
+says why in its job summary. That run uses the ref's own `floor.yml`. Each run builds the scanner and
 `floorcheck` once, then runs one matrix job per fixture. Each job installs the runtimes the fixture's
 `scenario.yaml` pins, and the Debian packages its `build.apt` names (C headers a cgo build needs).
 The scanner's version stamp is `<ref>-<sha12>`, where `<ref>` is the branch or tag the run
-started on (characters outside `A-Za-z0-9._-` become `-`); on `main` it is `main-<sha12>`. A run on any
+started on (characters outside `A-Za-z0-9._-` become `-`); on `main` it is `main-<sha12>`. On a tag
+such as `v0.7.0` it is `v0.7.0-<sha12>`, which looks like a prerelease version; floor binaries are
+never published, so the stamp only names the run. A run on any
 ref other than `main` also opens its job summary with a `Ref:` line naming it; a `main` run's summary
 has no such line. Locally, `floorcheck run <fixture>… --out DIR` does the same scan and
 comparison. A fixture passes when its scan is complete, every advisory it carries was assessed, and

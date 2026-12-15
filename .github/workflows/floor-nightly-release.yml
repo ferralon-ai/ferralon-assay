@@ -6,10 +6,11 @@ name: Floor nightly (release ref)
 # Actions → Variables), for example `release/v0.7`. Point the variable at another branch or tag to
 # move the nights; clear it to stop them.
 #
-# It never fails: with the variable unset or empty, a ref that does not exist, or a dispatch that
-# GitHub refuses, it writes a one-line notice to the job summary and exits 0. It does not change
-# floor.yml, which still runs on main by its own schedule, and it uses no secret beyond the
-# workflow's own token. Run it by hand from Actions → Floor nightly (release ref) → Run workflow.
+# It never fails: with the variable unset or empty, a ref it cannot confirm (missing, or a lookup
+# the API refuses; the notice carries the API's error), or a dispatch that GitHub refuses, it writes
+# a one-line notice to the job summary and exits 0. It does not change floor.yml, which still runs
+# on main by its own schedule, and it uses no secret beyond the workflow's own token. Run it by hand
+# from Actions → Floor nightly (release ref) → Run workflow.
 
 on:
   schedule:
@@ -51,10 +52,11 @@ jobs:
             exit 0
           fi
 
-          # A branch or a tag; the contents API answers 404 for a ref that does not exist.
-          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$ref" >/dev/null 2>&1 &&
-             ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$ref" >/dev/null 2>&1; then
-            notice "FLOOR_RELEASE_REF names \`$ref\`, which is not a branch or tag in $GITHUB_REPOSITORY; no release-ref floor run started."
+          # A branch or a tag; the git refs API answers 404 for a ref that does not exist. The notice
+          # carries each lookup's error, so a 403, a rate limit or a 5xx does not read as a missing ref.
+          if ! head_err="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$ref" 2>&1 >/dev/null)" &&
+             ! tag_err="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$ref" 2>&1 >/dev/null)"; then
+            notice "FLOOR_RELEASE_REF names \`$ref\`, which could not be confirmed as a branch or tag in $GITHUB_REPOSITORY (branch lookup: ${head_err//$'\n'/ }; tag lookup: ${tag_err//$'\n'/ }); no release-ref floor run started."
             exit 0
           fi
 

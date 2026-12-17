@@ -586,6 +586,7 @@ func scanArgs(fx Fixture, target, outDir, timeout string) []string {
 // toolchains) and how to reach module and package proxies. Nothing that steers a verdict passes (no
 // ASSAY_*, FERRALON_*, GOFLAGS, GOWORK, GOEXPERIMENT, GODEBUG or toolchain pin), and no credential.
 var scanEnvAllowed = []string{
+	"ASSAY_STRICTNESS", // throwaway branch strict-floor-check-v070 only: never merge
 	"PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "SHELL", "TZ", "LANG",
 	"GOPATH", "GOMODCACHE", "GOCACHE", "GOPROXY", "GONOSUMDB", "GOPRIVATE", "GONOPROXY", "GOSUMDB",
 	"JAVA_HOME", "MAVEN_HOME", "M2_HOME", "MAVEN_OPTS", "GRADLE_HOME", "GRADLE_USER_HOME", "GRADLE_OPTS",

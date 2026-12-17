@@ -156,6 +156,7 @@ jobs:
         env:
           FIXTURE: ${{ matrix.name }}
           SCAN_TIMEOUT: ${{ inputs.scan-timeout || '40m' }}
+          ASSAY_STRICTNESS: strict # throwaway branch strict-floor-check-v070 only: never merge
         run: |
           set -uo pipefail
           bin="$RUNNER_TEMP/floor-bin"

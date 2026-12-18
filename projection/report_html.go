@@ -62,7 +62,10 @@ type reportHTMLView struct {
 	CoverageStatus    string
 	WithheldCount     int
 	UndeterminedCount int
-	DataJSON          template.JS
+	// Mode is the strictness the run adjudicated under and the statement that decided it, nil for a
+	// report that records none; the header then names no strictness, as the job summary does.
+	Mode     *report.Mode
+	DataJSON template.JS
 }
 
 // NotAssessedCount is the number of advisories the disclosed limits left without a verdict, by
@@ -172,6 +175,7 @@ func ProjectReportHTML(r report.Report) ([]byte, error) {
 		Analyzer:    r.Provenance.AnalyzerVersion,
 		GeneratedAt: r.Provenance.Timestamp.UTC().Format("2006-01-02 15:04:05 UTC"),
 		Total:       len(r.Advisories),
+		Mode:        r.Mode,
 		DataJSON:    template.JS(safe), //nolint:gosec // defanged above; html/template would double-escape JSON in a <script type=application/json> block.
 	}
 

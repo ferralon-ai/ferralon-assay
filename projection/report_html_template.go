@@ -156,6 +156,9 @@ const reportHTMLSource = `<!DOCTYPE html>
         <div class="row"><span class="k">Commit</span><span class="v mono" id="m-commit">&mdash;</span></div>
         <div class="row"><span class="k">Analyzer</span><span class="v mono" id="m-analyzer">&mdash;</span></div>
         <div class="row"><span class="k">Generated</span><span class="v mono" id="m-generated">&mdash;</span></div>
+        {{- with .Mode}}
+        <div class="row"><span class="k">Strictness</span><span class="v" id="m-strictness"><span class="mono">{{.Strictness}}</span> ({{.Source}})</span></div>
+        {{- end}}
       </div>
     </section>
   </div>

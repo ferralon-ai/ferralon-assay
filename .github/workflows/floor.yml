@@ -51,7 +51,11 @@ jobs:
           set -euo pipefail
           bin="$RUNNER_TEMP/floor-bin"
           mkdir -p "$bin"
-          ld="-s -w -X github.com/ferralon-ai/ferralon-assay/internal/brand.Version=main-${GITHUB_SHA::12}"
+          # The stamp names the ref the run is on: `main` on the nightly, the branch or tag name on a
+          # dispatch from another ref, with every character outside [A-Za-z0-9._-] replaced by `-`.
+          ref="${GITHUB_REF_NAME:-main}"
+          ref="${ref//[^A-Za-z0-9._-]/-}"
+          ld="-s -w -X github.com/ferralon-ai/ferralon-assay/internal/brand.Version=${ref}-${GITHUB_SHA::12}"
           export CGO_ENABLED=0
           go build -trimpath -ldflags "$ld" -o "$bin/ferralon-assay" ./cmd/ferralon-assay
           for lang in go python js java dotnet kotlin; do
@@ -289,6 +293,13 @@ jobs:
           {
             echo "## $headline"
             echo
+            # A run on main reads as it always has; a run on any other ref names it, sanitized as in the stamp.
+            ref="${GITHUB_REF_NAME:-main}"
+            ref="${ref//[^A-Za-z0-9._-]/-}"
+            if [ "$ref" != main ]; then
+              echo "Ref: \`$ref\`"
+              echo
+            fi
             # The wait step sets both; a run of this script without it (a local or test run) omits the line.
             if [ -n "${OBS_FOUND:-}" ] && [ -n "${OBS_PLANNED:-}" ]; then
               echo "floor-obs artifacts: $OBS_FOUND of $OBS_PLANNED fixtures"

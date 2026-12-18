@@ -52,7 +52,7 @@ jobs:
 
       - name: Run the Ferralon Assay
         id: assay
-        uses: ferralon-ai/ferralon-assay@v0.7
+        uses: ferralon-ai/ferralon-assay@v0.6
         with:
           mode: baseline
           target: .
@@ -121,11 +121,11 @@ the pull-request comment never name a registry host. Before a pull-request job e
 token, read [Network egress](#network-egress): the scanned branch's `.npmrc` decides which host
 receives it, and what the cache exposes.
 
-**`@v0.7` floats** to the newest 0.7.x release, and no binary is ever committed into your
+**`@v0.6` floats** to the newest 0.6.x release, and no binary is ever committed into your
 repository. Every release tag's `action.yml` names, in its `scanner-version` default, the exact
-`vX.Y.Z` scanner it was cut with, so `@v0.7` fetches the scanner of the patch it currently points at.
+`vX.Y.Z` scanner it was cut with, so `@v0.6` fetches the scanner of the patch it currently points at.
 Run from a branch ref such as `main`, the Action instead defaults `scanner-version` to the `vX.Y`
-minor alias that branch's `action.yml` names. A full tag (`@v0.7.0`) or a commit SHA freezes the Action source and, through it, that
+minor alias that branch's `action.yml` names. A full tag (`@v0.6.0`) or a commit SHA freezes the Action source and, through it, that
 scanner release. To freeze the exact bytes as well, set
 **`scanner-sha256`** yourself — each release publishes the value as a `.sha256` asset — and the run
 verifies the fetched tarball against your pin, failing loudly on any mismatch. It is off by default and

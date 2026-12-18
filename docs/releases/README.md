@@ -30,8 +30,8 @@ The same leaf also stamps the Action's scanner pin. Every branch's `action.yml` 
 `scanner-version` to a minor alias (`vX.Y`), which the Action resolves at run time to that
 minor's current patch release. The leaf rewrites that one line to the exact `vX.Y.Z` being
 cut, so every tag of the Action names one scanner release and only a branch ref floats.
-`scripts/stamp-scanner-version.sh` does the rewrite. A branch moves its alias to a new minor in
-the change that needs that minor's scanner, never as a release step.
+`scripts/stamp-scanner-version.sh` does the rewrite. Releasing a new minor moves the branch's
+alias to that minor in the same release, so a branch ref fetches the scanner it was released with.
 
 Three guards keep this honest:
 
@@ -46,7 +46,9 @@ Three guards keep this honest:
 
 1. Write `docs/releases/<tag>.md`. Describe the release for someone deciding whether to adopt
    it: what it adds, what changed, anything that affects how they pin or run it.
-2. Tag a **clean (TBD) commit** on the branch you are releasing from — usually `main` — and
+2. For a new minor, set `action.yml`'s `scanner-version` default to the new `vX.Y` alias in the
+   same change as the notes. A patch release leaves it alone.
+3. Tag a **clean (TBD) commit** on the branch you are releasing from — usually `main` — and
    push the tag. The tag can be lightweight; the workflow re-creates it as an annotated tag on
    the minted leaf, with your notes file as its message:
 

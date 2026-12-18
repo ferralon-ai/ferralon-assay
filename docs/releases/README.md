@@ -47,7 +47,11 @@ Three guards keep this honest:
 1. Write `docs/releases/<tag>.md`. Describe the release for someone deciding whether to adopt
    it: what it adds, what changed, anything that affects how they pin or run it.
 2. For a new minor, set `action.yml`'s `scanner-version` default to the new `vX.Y` alias in the
-   same change as the notes. A patch release leaves it alone.
+   same change as the notes. A patch release leaves it alone. The new alias has no tag until
+   this release publishes, so CI's `self-scan` job, which runs this checkout's `action.yml`,
+   fails on the release PR (and on `main` until the tag is pushed) with `has no tag vX.Y, so
+   the minor alias cannot resolve`. That failure is expected and clears once the release
+   publishes.
 3. Tag a **clean (TBD) commit** on the branch you are releasing from — usually `main` — and
    push the tag. The tag can be lightweight; the workflow re-creates it as an annotated tag on
    the minted leaf, with your notes file as its message:

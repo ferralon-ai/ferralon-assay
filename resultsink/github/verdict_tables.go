@@ -109,7 +109,7 @@ func truncationLine(n int) string {
 }
 
 // renderGroups renders the groups within budget bytes. The first groups are filled before the
-// collapsed ones get a row; within each tier rows are added one per group in turn, so the budget is
+// collapsed ones get a row, and the collapsed ones get none while a first group is cut; within each tier rows are added one per group in turn, so the budget is
 // shared rather than spent on one group, and a group with rows left over ends with its truncation
 // line. A group with no rows is omitted; one whose rows were all cut is not. When the budget cannot
 // hold even the groups' fixed text, collapsed groups are dropped from the last, then first groups,
@@ -134,6 +134,9 @@ func renderGroups(groups []verdictGroup, budget int) string {
 	}
 	shown := make([]int, len(groups))
 	for _, first := range []bool{true, false} {
+		if !first && firstCut(groups, keep, shown) {
+			break // a collapsed row never takes space while a call-path row is cut
+		}
 		for progress := true; progress; {
 			progress = false
 			for i, g := range groups {
@@ -160,6 +163,16 @@ func renderGroups(groups []verdictGroup, budget int) string {
 		b.WriteString(g.close)
 	}
 	return b.String()
+}
+
+// firstCut reports whether a kept first group has rows it could not show.
+func firstCut(groups []verdictGroup, keep []bool, shown []int) bool {
+	for i, g := range groups {
+		if keep[i] && g.first && shown[i] < len(g.rows) {
+			return true
+		}
+	}
+	return false
 }
 
 // assembleBody joins the fixed head, the groups and the fixed tail, cutting group rows to keep the

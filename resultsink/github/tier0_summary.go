@@ -290,7 +290,7 @@ func renderSummaryFor(r report.Report, fetch []resultsink.DependencyFetchNote, r
 	if c.candidate > 0 {
 		g := verdictGroup{open: "### Call path found\n\n" +
 			"These advisories have a call path to the vulnerable code. A call path is **not** a proof of exploitability: proving it requires observing the path execute, which this scan does not do.\n\n" +
-			"| Advisory | Package | Call path |\n|---|---|---|\n", close: "\n"}
+			"| Advisory | Package | Call path |\n|---|---|---|\n", close: "\n", first: true}
 		for _, f := range candidates(r) {
 			pkg := "—"
 			if f.Package != nil {
@@ -306,7 +306,7 @@ func renderSummaryFor(r report.Report, fetch []resultsink.DependencyFetchNote, r
 	}
 
 	if absent := rangeAbsent(r); len(absent) > 0 {
-		g := verdictGroup{open: "### Call path found, with no version range to check\n\n", close: "\n"}
+		g := verdictGroup{open: "### Call path found, with no version range to check\n\n", close: "\n", first: true}
 		for _, f := range absent {
 			g.rows = append(g.rows, fmt.Sprintf("- %s\n", rangeAbsentLine(f)))
 		}

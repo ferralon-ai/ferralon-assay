@@ -105,39 +105,103 @@ func TestSurfaces_NameEveryVerdictAndPointToTheReport(t *testing.T) {
 	}
 }
 
-// TestTier1Comment_TruncatesEveryGroupAtTheSizeLimit renders far more rows than a comment holds and
-// checks the body fits GitHub's limit with every group still present and its dropped rows counted.
-func TestTier1Comment_TruncatesEveryGroupAtTheSizeLimit(t *testing.T) {
-	b := report.NewBuilder(report.Subject{Repo: "github.com/example/widget", ResolvedCommit: "abc123"})
-	pkg := &report.Package{Ecosystem: "PyPI", Name: "pkg", Version: "1.0.0"}
-	const perGroup = 400
-	for i := range perGroup {
-		id := func(p string) report.Advisory {
-			return report.Advisory{ID: fmt.Sprintf("%s-%04d", p, i), Source: "nvd"}
-		}
-		b.ReachableCandidate(id("CAND"), pkg, strings.Repeat("a.b → ", 20)+"c.d", "").
-			NotExploitable(id("RULED"), pkg, verdict.BasisSymbolUnreachable, strings.Repeat("no path reaches x.y ", 10)).
-			Disqualified(id("RANGE"), pkg, verdict.BasisVersionNotAffected, strings.Repeat("resolved version is outside ", 6)).
-			Undetermined(id("OPEN"), pkg, report.ReasonScanCutShort)
-	}
-	mock := newMockGitHub()
-	srv := mock.server(t)
-	if err := ghsink.NewTier1PRComment(runEnv(srv.URL), srv.Client()).Publish(context.Background(), resultsink.Result{Report: b.Build()}); err != nil {
+// TestSurfaces_NameNoArtifactUnlessTheCallerSetsOne checks a run whose workflow named no report
+// artifact links the run alone, so no surface points to an artifact nothing uploaded, and that the
+// README Quickstart uploads the artifact under the name it passes as report-artifact.
+func TestSurfaces_NameNoArtifactUnlessTheCallerSetsOne(t *testing.T) {
+	env := runEnv("https://github.com")
+	env.ReportArtifact = ""
+	env.StepSummaryPath = filepath.Join(t.TempDir(), "summary.md")
+	sum := ghsink.NewTier0Summary(env)
+	sum.Annotations = io.Discard
+	if err := sum.Publish(context.Background(), resultsink.Result{Report: namedVerdictsReport()}); err != nil {
 		t.Fatal(err)
 	}
-	body := mock.commentsByIssue[7][0].Body
-	if n := len(body); n > 65536 {
-		t.Errorf("body is %d bytes, over GitHub's 65536 limit", n)
+	summary, err := os.ReadFile(env.StepSummaryPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, w := range []string{"### Call path found", "(not_exploitable): 400</summary>", "(disqualified): 400</summary>", "(undetermined): 400</summary>"} {
-		if !strings.Contains(body, w) {
-			t.Errorf("a group is missing, want %q", w)
+	if !strings.Contains(string(summary), "**Run:** [owner/repo #4242](https://github.com/owner/repo/actions/runs/4242)") {
+		t.Errorf("the run link is missing:\n%s", summary)
+	}
+	for _, unwanted := range []string{"Report artifact", "For agents", "gh run download"} {
+		if strings.Contains(string(summary), unwanted) {
+			t.Errorf("no artifact was named, yet the summary carries %q:\n%s", unwanted, summary)
 		}
 	}
-	if n := strings.Count(body, " more — see report.json"); n != 4 {
-		t.Errorf("want one 'and N more' line per group (4), got %d", n)
+	readme, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(body, "<summary>For agents</summary>") {
-		t.Error("the For agents block was dropped")
+	for _, w := range []string{"report-artifact: " + ghsink.DefaultReportArtifact, "uses: actions/upload-artifact@", "name: " + ghsink.DefaultReportArtifact} {
+		if !strings.Contains(string(readme), w) {
+			t.Errorf("the README Quickstart lacks %q", w)
+		}
+	}
+}
+
+// TestTier1Comment_TruncatesEveryGroupAtTheSizeLimit renders far more rows than a comment holds and
+// checks the body fits GitHub's limit with every group still present and its dropped rows counted,
+// and that no call-path-found row is cut while a collapsed row is kept.
+func TestTier1Comment_TruncatesEveryGroupAtTheSizeLimit(t *testing.T) {
+	cases := []struct {
+		name                    string
+		candidates, collapsed   int
+		pathRepeat, groupsShown int
+	}{
+		{name: "every group oversized", candidates: 400, collapsed: 400, pathRepeat: 20, groupsShown: 4},
+		// 150 candidate rows of about 430 bytes alone exceed the budget, beside 3,000 short
+		// collapsed rows (1,000 per group).
+		{name: "large candidates", candidates: 150, collapsed: 1000, pathRepeat: 45, groupsShown: 4},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := report.NewBuilder(report.Subject{Repo: "github.com/example/widget", ResolvedCommit: "abc123"})
+			pkg := &report.Package{Ecosystem: "PyPI", Name: "pkg", Version: "1.0.0"}
+			id := func(p string, i int) report.Advisory {
+				return report.Advisory{ID: fmt.Sprintf("%s-%04d", p, i), Source: "nvd"}
+			}
+			for i := range tc.candidates {
+				b.ReachableCandidate(id("CAND", i), pkg, strings.Repeat("a.b → ", tc.pathRepeat)+"c.d", "")
+			}
+			for i := range tc.collapsed {
+				b.NotExploitable(id("RULED", i), pkg, verdict.BasisSymbolAbsent, "").
+					Disqualified(id("RANGE", i), pkg, verdict.BasisVersionNotAffected, "").
+					Undetermined(id("OPEN", i), pkg, report.ReasonScanCutShort)
+			}
+			mock := newMockGitHub()
+			srv := mock.server(t)
+			if err := ghsink.NewTier1PRComment(runEnv(srv.URL), srv.Client()).Publish(context.Background(), resultsink.Result{Report: b.Build()}); err != nil {
+				t.Fatal(err)
+			}
+			body := mock.commentsByIssue[7][0].Body
+			if n := len(body); n > 65536 {
+				t.Errorf("body is %d bytes, over GitHub's 65536 limit", n)
+			}
+			for _, w := range []string{
+				"### Call path found",
+				fmt.Sprintf("(not_exploitable): %d</summary>", tc.collapsed),
+				fmt.Sprintf("(disqualified): %d</summary>", tc.collapsed),
+				fmt.Sprintf("(undetermined): %d</summary>", tc.collapsed),
+			} {
+				if !strings.Contains(body, w) {
+					t.Errorf("a group is missing, want %q", w)
+				}
+			}
+			if n := strings.Count(body, " more — see report.json"); n != tc.groupsShown {
+				t.Errorf("want one 'and N more' line per group (%d), got %d", tc.groupsShown, n)
+			}
+			cands := strings.Count(body, "| `CAND-")
+			collapsedRows := strings.Count(body, "| `RULED-") + strings.Count(body, "| `RANGE-") + strings.Count(body, "| `OPEN-")
+			if cands < tc.candidates && collapsedRows > 0 {
+				t.Errorf("%d of %d call-path-found rows shown while %d collapsed rows were kept", cands, tc.candidates, collapsedRows)
+			}
+			if cands == 0 {
+				t.Error("no call-path-found row was shown")
+			}
+			if !strings.Contains(body, "<summary>For agents</summary>") {
+				t.Error("the For agents block was dropped")
+			}
+		})
 	}
 }

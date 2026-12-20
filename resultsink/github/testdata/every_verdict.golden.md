@@ -38,7 +38,7 @@ These advisories have a call path to the vulnerable code. A call path is **not**
 
 | Advisory | Package | Ground |
 |---|---|---|
-| `CVE-2023-0002` | `golang.org/x/text@v0.3.6` | Vulnerable symbol absent from what this build contains. `vulnerable symbol absent` |
+| `CVE-2023-0002` | `golang.org/x/text@v0.3.6` | Vulnerable symbol absent from what this build contains. |
 
 </details>
 

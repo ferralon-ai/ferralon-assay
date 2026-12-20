@@ -99,7 +99,7 @@
 # -advisory-corpus accepts a bundle file.
 #
 # SURFACE TOGGLES. The `issue` / `pr-comment` / `code-scanning` inputs (and `report-artifact`, the
-# artifact name the surfaces point to) are mapped onto the
+# name of the artifact the caller's own upload step makes, which the surfaces point to) are mapped onto the
 # scanner's own ASSAY_* env vars inside this action, so a caller's workflow never writes them.
 # Any env name spelled literally here must track brand.EnvPrefix (internal/brand) — see the note
 # at the run step.
@@ -384,13 +384,15 @@ inputs:
     default: "true"
   report-artifact:
     description: >-
-      The name your workflow uploads the report files (report.json, report.sarif.json, openvex.json)
-      under, as an artifact. The job summary, PR comment and Issue name it, with the `gh run download`
-      command that fetches it, so set this when your upload step names the artifact differently.
-      The action does not upload anything itself. VERSION REQUIREMENT: a scanner release that reads
-      ASSAY_REPORT_ARTIFACT; one that predates it ignores the variable and names the default.
+      The name your workflow's own upload step gives the report files (report.json,
+      report.sarif.json, openvex.json) as an artifact; the README Quickstart uploads them as
+      `ferralon-assay-report`. When set, the job summary, PR comment and Issue name the artifact,
+      with the `gh run download` command that fetches it. Empty (the default), they link the run
+      and name no artifact. The action does not upload anything itself, so set this only alongside
+      an upload step that uses the same name. VERSION REQUIREMENT: a scanner release that reads
+      ASSAY_REPORT_ARTIFACT; one that predates it names no artifact.
     required: false
-    default: "ferralon-assay-report"
+    default: ""
   # --- advisory corpus (default OFF; a scan given no corpus and no house canaries fails) ---------
   # Two ways to supply one, and a REQUIREMENT that is declared from configuration alone. Both carry
   # the same version requirement — a scanner release that carries the -advisory-corpus flag. Read

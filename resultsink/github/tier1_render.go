@@ -67,7 +67,7 @@ func renderTier1BodyFor(r report.Report, run runRef, limit int) string {
 
 	var groups []verdictGroup
 	if c.candidate > 0 {
-		g := verdictGroup{close: "\n"}
+		g := verdictGroup{close: "\n", first: true}
 		g.open = "### Call path found\n\n" +
 			"These advisories have a call path to the vulnerable code. A call path is **not** a proof of exploitability: proving it requires observing the path execute, which this scan does not do.\n\n" +
 			"> [!NOTE]\n" +

@@ -5,7 +5,8 @@
 // reader can check any one against what the scan found. Call path found stays visible; the three
 // other groups (ruled out, outside the affected range, assessment incomplete) render collapsed, so
 // the headline stays short. A body past the surface's size limit is cut by row, never by group:
-// every group still appears, with the count of the rows it dropped and where the rest is.
+// every group still appears, with the count of the rows it dropped and where the rest is. The
+// call-path groups get the budget first; the collapsed groups share what they leave.
 package github
 
 import (
@@ -18,8 +19,10 @@ import (
 )
 
 const (
-	// DefaultReportArtifact is the name the scaffolded workflow gives the artifact that holds
-	// report.json, report.sarif.json and openvex.json.
+	// DefaultReportArtifact is the name the README Quickstart's upload step gives the artifact that
+	// holds report.json, report.sarif.json and openvex.json, and passes as the action's
+	// report-artifact input. The action uploads nothing itself, so the surfaces name an artifact
+	// only when the caller sets that input; this name is never filled in for them.
 	DefaultReportArtifact = "ferralon-assay-report"
 
 	// bodyMaxLen is GitHub's limit on an issue or comment body, in characters.
@@ -31,7 +34,8 @@ const (
 )
 
 // runRef names the workflow run a surface is published from and the artifact holding its report.
-// The zero value (not in a run, or a run with no id) renders no link and no For agents block.
+// The zero value (not in a run, or a run with no id) renders no link and no For agents block; a run
+// with no artifact named renders the run link alone.
 type runRef struct {
 	// Repo is "owner/repo".
 	Repo string
@@ -39,7 +43,8 @@ type runRef struct {
 	ID string
 	// URL is the run's page.
 	URL string
-	// Artifact is the name of the artifact the report files were uploaded under.
+	// Artifact is the name of the artifact the caller's workflow uploads the report files under,
+	// "" when the caller named none.
 	Artifact string
 }
 
@@ -52,28 +57,31 @@ func runRefOf(env Env) runRef {
 	if server == "" {
 		server = "https://github.com"
 	}
-	artifact := env.ReportArtifact
-	if artifact == "" {
-		artifact = DefaultReportArtifact
+	return runRef{
+		Repo: env.Repository, ID: env.RunID, URL: server + "/" + env.Repository + "/actions/runs/" + env.RunID,
+		Artifact: strings.TrimSpace(env.ReportArtifact),
 	}
-	return runRef{Repo: env.Repository, ID: env.RunID, URL: server + "/" + env.Repository + "/actions/runs/" + env.RunID, Artifact: artifact}
 }
 
 func (r runRef) ok() bool { return r.ID != "" }
 
-// line links the run and names the artifact holding the report, or "" outside a run.
+// line links the run and, when the caller named one, the artifact holding the report; "" outside
+// a run.
 func (r runRef) line() string {
 	if !r.ok() {
 		return ""
 	}
-	return fmt.Sprintf("**Run:** [%s #%s](%s)  \n**Report artifact:** %s (`report.json`, `report.sarif.json`, `openvex.json`)  \n",
-		r.Repo, r.ID, r.URL, mdCode(r.Artifact))
+	line := fmt.Sprintf("**Run:** [%s #%s](%s)  \n", r.Repo, r.ID, r.URL)
+	if r.Artifact != "" {
+		line += fmt.Sprintf("**Report artifact:** %s (`report.json`, `report.sarif.json`, `openvex.json`)  \n", mdCode(r.Artifact))
+	}
+	return line
 }
 
 // agentsBlock is the collapsed "For agents" block: how to fetch the report and what each file
-// holds, in three lines. "" outside a run.
+// holds, in three lines. "" outside a run, or when the caller named no artifact to fetch.
 func (r runRef) agentsBlock() string {
-	if !r.ok() {
+	if !r.ok() || r.Artifact == "" {
 		return ""
 	}
 	var b strings.Builder
@@ -87,10 +95,12 @@ func (r runRef) agentsBlock() string {
 }
 
 // verdictGroup is one section of findings: an opening (heading or <details> and its table head),
-// the rows (each a whole line, newline included) and the text that closes it.
+// the rows (each a whole line, newline included) and the text that closes it. A first group (call
+// path found) is filled before any collapsed group gets a row.
 type verdictGroup struct {
 	open, close string
 	rows        []string
+	first       bool
 }
 
 // truncationLine says how many rows a group dropped and where the full list is.
@@ -98,31 +108,46 @@ func truncationLine(n int) string {
 	return fmt.Sprintf("\nand %d more — see report.json\n", n)
 }
 
-// renderGroups renders the groups within budget bytes. Rows are added one per group in turn, so a
-// small budget is shared rather than spent on the first group, and a group with rows left over ends
-// with its truncation line. A group with no rows is omitted; one whose rows were all cut is not.
+// renderGroups renders the groups within budget bytes. The first groups are filled before the
+// collapsed ones get a row; within each tier rows are added one per group in turn, so the budget is
+// shared rather than spent on one group, and a group with rows left over ends with its truncation
+// line. A group with no rows is omitted; one whose rows were all cut is not. When the budget cannot
+// hold even the groups' fixed text, collapsed groups are dropped from the last, then first groups,
+// so the result never exceeds the budget.
 func renderGroups(groups []verdictGroup, budget int) string {
 	reserve := len(truncationLine(1 << 30)) // the longest truncation line a group can need
+	fixed := func(g verdictGroup) int { return len(g.open) + len(g.close) + reserve }
+	keep := make([]bool, len(groups))
 	used := 0
-	shown := make([]int, len(groups))
-	for _, g := range groups {
-		if len(g.rows) > 0 {
-			used += len(g.open) + len(g.close) + reserve
+	for i, g := range groups {
+		if keep[i] = len(g.rows) > 0; keep[i] {
+			used += fixed(g)
 		}
 	}
-	for progress := true; progress; {
-		progress = false
-		for i, g := range groups {
-			if shown[i] < len(g.rows) && used+len(g.rows[shown[i]]) <= budget {
-				used += len(g.rows[shown[i]])
-				shown[i]++
-				progress = true
+	for _, first := range []bool{false, true} {
+		for i := len(groups) - 1; i >= 0 && used > budget; i-- {
+			if keep[i] && groups[i].first == first {
+				keep[i] = false
+				used -= fixed(groups[i])
+			}
+		}
+	}
+	shown := make([]int, len(groups))
+	for _, first := range []bool{true, false} {
+		for progress := true; progress; {
+			progress = false
+			for i, g := range groups {
+				if keep[i] && g.first == first && shown[i] < len(g.rows) && used+len(g.rows[shown[i]]) <= budget {
+					used += len(g.rows[shown[i]])
+					shown[i]++
+					progress = true
+				}
 			}
 		}
 	}
 	var b strings.Builder
 	for i, g := range groups {
-		if len(g.rows) == 0 {
+		if !keep[i] {
 			continue
 		}
 		b.WriteString(g.open)
@@ -201,17 +226,21 @@ func rowOf(f report.AdvisoryFinding, evidence string) string {
 }
 
 // ruledOutRow states the ground a finding was ruled out on: the search that found no path, or the
-// assumption it holds under. The engine's own one-line ground names the symbols it searched for.
+// assumption it holds under. The engine's own one-line ground is echoed where it adds to the basis
+// sentence: after "no path found" it names the symbols searched for; after "symbol absent" it only
+// restates the sentence, so it is left to report.json.
 func ruledOutRow(f report.AdvisoryFinding) string {
 	var parts []string
+	detail := f.Evidence.Detail
 	switch f.Evidence.Basis {
 	case verdict.BasisSymbolUnreachable:
 		parts = append(parts, "No path found from the entry points searched.")
 	case verdict.BasisSymbolAbsent:
 		parts = append(parts, "Vulnerable symbol absent from what this build contains.")
+		detail = ""
 	}
-	if d := f.Evidence.Detail; d != "" {
-		parts = append(parts, mdCode(d))
+	if detail != "" {
+		parts = append(parts, mdCode(detail))
 	}
 	for _, a := range f.Evidence.Assumptions {
 		parts = append(parts, "Assumes: "+mdCode(a))

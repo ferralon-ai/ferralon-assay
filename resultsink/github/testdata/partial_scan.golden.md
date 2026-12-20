@@ -30,7 +30,7 @@
 
 | Advisory | Package | Ground |
 |---|---|---|
-| `GO-2021-0113` | `golang.org/x/text@v0.3.6` | Vulnerable symbol absent from what this build contains. `vulnerable symbol absent` |
+| `GO-2021-0113` | `golang.org/x/text@v0.3.6` | Vulnerable symbol absent from what this build contains. |
 
 </details>
 

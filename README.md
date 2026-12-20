@@ -65,6 +65,23 @@ jobs:
           advisory-corpus-policy: full
           corpus-signer-identity: ferralon-intel-publisher@ferralon.iam.gserviceaccount.com
           corpus-signer-issuer: https://accounts.google.com
+          # The job summary, PR comment and Issue name the artifact the next step
+          # uploads, with the `gh run download` command that fetches it. Drop this
+          # line and that step together, and they link the run alone.
+          report-artifact: ferralon-assay-report
+
+      # The Action writes the report files and uploads nothing itself; this step keeps
+      # them on the run, under the name `report-artifact` gives above.
+      - name: Upload the report
+        if: ${{ !cancelled() && steps.assay.outputs.out-dir != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferralon-assay-report
+          path: |
+            ${{ steps.assay.outputs.out-dir }}/report.json
+            ${{ steps.assay.outputs.out-dir }}/report.sarif.json
+            ${{ steps.assay.outputs.out-dir }}/openvex.json
+          if-no-files-found: warn
 
       # The Action materializes report.sarif.json; the upload to code scanning is this
       # step, so drop it and the `code-scanning` surface produces a file and nothing else.

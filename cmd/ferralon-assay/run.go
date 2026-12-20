@@ -326,8 +326,8 @@ const (
 	envCodeScanning = brand.EnvPrefix + "_CODE_SCANNING"
 	envPRComment    = brand.EnvPrefix + "_PR_COMMENT"
 	envIssue        = brand.EnvPrefix + "_ISSUE"
-	// envReportArtifact names the artifact the workflow uploads the report files under, so the
-	// surfaces can point to it. Unset means github.DefaultReportArtifact.
+	// envReportArtifact names the artifact the workflow's own upload step puts the report files
+	// under, so the surfaces can point to it. Unset or empty, they link the run and name no artifact.
 	envReportArtifact = brand.EnvPrefix + "_REPORT_ARTIFACT"
 )
 

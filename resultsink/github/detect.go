@@ -105,8 +105,8 @@ type Toggles struct {
 	DisablePRComment bool
 	// DisableIssue turns off the Tier 1 pinned-Issue dashboard.
 	DisableIssue bool
-	// ReportArtifact is the name the workflow uploads the report files under, as the surfaces
-	// point to it. Empty means DefaultReportArtifact.
+	// ReportArtifact is the name the workflow's own upload step gives the report files, as the
+	// surfaces point to it. Empty means the surfaces name no artifact.
 	ReportArtifact string
 }
 
@@ -144,8 +144,8 @@ type Env struct {
 	Workspace string
 	// RunID is GITHUB_RUN_ID ("" outside a run).
 	RunID string
-	// ReportArtifact is the name the workflow uploads the report files under ("" means
-	// DefaultReportArtifact).
+	// ReportArtifact is the name the workflow's own upload step gives the report files ("" means
+	// the surfaces name no artifact).
 	ReportArtifact string
 	// PagesOptIn is true when the Tier 2 opt-in (Toggles.Pages) is enabled.
 	PagesOptIn bool

@@ -32,8 +32,6 @@ package github
 import (
 	"encoding/json"
 	"os"
-
-	"github.com/ferralon-ai/ferralon-assay/internal/brand"
 )
 
 // Tier is the permission level a GitHub ResultSink surface requires. Tiers are
@@ -88,9 +86,6 @@ const (
 	// EnvRunID is the id of the workflow run, which the surfaces link and the report artifact is
 	// downloaded by.
 	EnvRunID = "GITHUB_RUN_ID"
-	// EnvReportArtifact is the name the workflow uploads the report files under, mapped from the
-	// action's report-artifact input. Unset or empty means DefaultReportArtifact.
-	EnvReportArtifact = brand.EnvPrefix + "_REPORT_ARTIFACT"
 	// EnvWorkspace is the checkout root. Tier 0 makes annotation file paths
 	// repo-relative to it so the GitHub UI can anchor them to the right file.
 	EnvWorkspace = "GITHUB_WORKSPACE"
@@ -110,6 +105,9 @@ type Toggles struct {
 	DisablePRComment bool
 	// DisableIssue turns off the Tier 1 pinned-Issue dashboard.
 	DisableIssue bool
+	// ReportArtifact is the name the workflow uploads the report files under, as the surfaces
+	// point to it. Empty means DefaultReportArtifact.
+	ReportArtifact string
 }
 
 // OptIn interprets an opt-IN switch value: only "true" or "1" enables it, so absent or empty
@@ -190,7 +188,7 @@ func DetectEnv(t Toggles) Env {
 		ServerURL:       os.Getenv(EnvServerURL),
 		Workspace:       os.Getenv(EnvWorkspace),
 		RunID:           os.Getenv(EnvRunID),
-		ReportArtifact:  os.Getenv(EnvReportArtifact),
+		ReportArtifact:  t.ReportArtifact,
 		PagesOptIn:      t.Pages,
 
 		CodeScanningEnabled: !t.DisableCodeScanning,

@@ -326,6 +326,9 @@ const (
 	envCodeScanning = brand.EnvPrefix + "_CODE_SCANNING"
 	envPRComment    = brand.EnvPrefix + "_PR_COMMENT"
 	envIssue        = brand.EnvPrefix + "_ISSUE"
+	// envReportArtifact names the artifact the workflow uploads the report files under, so the
+	// surfaces can point to it. Unset means github.DefaultReportArtifact.
+	envReportArtifact = brand.EnvPrefix + "_REPORT_ARTIFACT"
 )
 
 // surfaceToggles reads the output-surface toggles for github.DetectEnv.
@@ -335,6 +338,7 @@ func surfaceToggles() github.Toggles {
 		DisableCodeScanning: github.OptedOut(os.Getenv(envCodeScanning)),
 		DisablePRComment:    github.OptedOut(os.Getenv(envPRComment)),
 		DisableIssue:        github.OptedOut(os.Getenv(envIssue)),
+		ReportArtifact:      os.Getenv(envReportArtifact),
 	}
 }
 

@@ -98,7 +98,8 @@
 # scripts/fetch-corpus-bundle.sh for the full chain. Reading a bundle needs a scanner release whose
 # -advisory-corpus accepts a bundle file.
 #
-# SURFACE TOGGLES. The `issue` / `pr-comment` / `code-scanning` inputs are mapped onto the
+# SURFACE TOGGLES. The `issue` / `pr-comment` / `code-scanning` inputs (and `report-artifact`, the
+# artifact name the surfaces point to) are mapped onto the
 # scanner's own ASSAY_* env vars inside this action, so a caller's workflow never writes them.
 # Any env name spelled literally here must track brand.EnvPrefix (internal/brand) — see the note
 # at the run step.
@@ -381,6 +382,15 @@ inputs:
     description: "Set to 'false' to disable the scanner's own SARIF code-scanning surface. Default enabled."
     required: false
     default: "true"
+  report-artifact:
+    description: >-
+      The name your workflow uploads the report files (report.json, report.sarif.json, openvex.json)
+      under, as an artifact. The job summary, PR comment and Issue name it, with the `gh run download`
+      command that fetches it, so set this when your upload step names the artifact differently.
+      The action does not upload anything itself. VERSION REQUIREMENT: a scanner release that reads
+      ASSAY_REPORT_ARTIFACT; one that predates it ignores the variable and names the default.
+    required: false
+    default: "ferralon-assay-report"
   # --- advisory corpus (default OFF; a scan given no corpus and no house canaries fails) ---------
   # Two ways to supply one, and a REQUIREMENT that is declared from configuration alone. Both carry
   # the same version requirement — a scanner release that carries the -advisory-corpus flag. Read
@@ -863,6 +873,8 @@ runs:
         ASSAY_ISSUE: ${{ inputs.issue != 'false' && '1' || '0' }}
         ASSAY_PR_COMMENT: ${{ inputs.pr-comment != 'false' && '1' || '0' }}
         ASSAY_CODE_SCANNING: ${{ inputs.code-scanning != 'false' && '1' || '0' }}
+        # The artifact name the surfaces tell a reader to download; data, never parsed by the shell.
+        ASSAY_REPORT_ARTIFACT: ${{ inputs.report-artifact }}
         # subject-toolchain-reachability (default on). Read by run.go; only an explicit 'false'
         # turns it off.
         ASSAY_SUBJECT_TOOLCHAIN_REACHABILITY: ${{ inputs.subject-toolchain-reachability != 'false' }}

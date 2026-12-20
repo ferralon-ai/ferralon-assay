@@ -25,5 +25,24 @@
 |---|---:|---|---|
 | Scan didn't complete | 2 | Fix the scan (a tool failed, ran out of time or could not read dependencies), then run it again. | `scan_cut_short` ×2 |
 
+<details>
+<summary>Exposure ruled out for this scan scope (not_exploitable): 1</summary>
+
+| Advisory | Package | Ground |
+|---|---|---|
+| `GO-2021-0113` | `golang.org/x/text@v0.3.6` | Vulnerable symbol absent from what this build contains. `vulnerable symbol absent` |
+
+</details>
+
+<details>
+<summary>Exposure assessment incomplete (undetermined): 2</summary>
+
+| Advisory | Package | Cause |
+|---|---|---|
+| `GO-2022-0322` | — | Scan didn't complete (`scan_cut_short`) |
+| `GO-2023-1571` | — | Scan didn't complete (`scan_cut_short`) |
+
+</details>
+
 
 --- annotations ---

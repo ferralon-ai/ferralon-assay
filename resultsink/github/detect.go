@@ -32,6 +32,8 @@ package github
 import (
 	"encoding/json"
 	"os"
+
+	"github.com/ferralon-ai/ferralon-assay/internal/brand"
 )
 
 // Tier is the permission level a GitHub ResultSink surface requires. Tiers are
@@ -83,6 +85,12 @@ const (
 	// EnvServerURL is the GitHub server base (github.com or GHES). Tier 1/2 build
 	// API/Pages URLs from it.
 	EnvServerURL = "GITHUB_SERVER_URL"
+	// EnvRunID is the id of the workflow run, which the surfaces link and the report artifact is
+	// downloaded by.
+	EnvRunID = "GITHUB_RUN_ID"
+	// EnvReportArtifact is the name the workflow uploads the report files under, mapped from the
+	// action's report-artifact input. Unset or empty means DefaultReportArtifact.
+	EnvReportArtifact = brand.EnvPrefix + "_REPORT_ARTIFACT"
 	// EnvWorkspace is the checkout root. Tier 0 makes annotation file paths
 	// repo-relative to it so the GitHub UI can anchor them to the right file.
 	EnvWorkspace = "GITHUB_WORKSPACE"
@@ -136,6 +144,11 @@ type Env struct {
 	ServerURL string
 	// Workspace is GITHUB_WORKSPACE (checkout root for repo-relative annotation paths).
 	Workspace string
+	// RunID is GITHUB_RUN_ID ("" outside a run).
+	RunID string
+	// ReportArtifact is the name the workflow uploads the report files under ("" means
+	// DefaultReportArtifact).
+	ReportArtifact string
 	// PagesOptIn is true when the Tier 2 opt-in (Toggles.Pages) is enabled.
 	PagesOptIn bool
 	// CodeScanningEnabled is true when the SARIF → code-scanning surface is enabled
@@ -176,6 +189,8 @@ func DetectEnv(t Toggles) Env {
 		EventName:       os.Getenv(EnvEventName),
 		ServerURL:       os.Getenv(EnvServerURL),
 		Workspace:       os.Getenv(EnvWorkspace),
+		RunID:           os.Getenv(EnvRunID),
+		ReportArtifact:  os.Getenv(EnvReportArtifact),
 		PagesOptIn:      t.Pages,
 
 		CodeScanningEnabled: !t.DisableCodeScanning,

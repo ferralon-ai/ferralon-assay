@@ -42,6 +42,7 @@ type Tier1Issue struct {
 	client *apiClient
 	marker string
 	title  string
+	run    runRef
 }
 
 var _ resultsink.ResultSink = (*Tier1Issue)(nil)
@@ -53,6 +54,7 @@ func NewTier1Issue(env Env, httpClient *http.Client) *Tier1Issue {
 		client: newAPIClient(env, httpClient),
 		marker: IssueMarker,
 		title:  IssueTitle,
+		run:    runRefOf(env),
 	}
 }
 
@@ -64,7 +66,7 @@ func (s *Tier1Issue) Publish(ctx context.Context, res Result) error {
 		return nil
 	}
 
-	body := withMarker(s.marker, renderTier1Body(res.Report))
+	body := withMarker(s.marker, renderTier1BodyFor(res.Report, s.run, bodyMaxLen))
 
 	existing, err := s.findMarkedIssue(ctx)
 	if err != nil {

@@ -109,11 +109,12 @@ func truncationLine(n int) string {
 }
 
 // renderGroups renders the groups within budget bytes. The first groups are filled before the
-// collapsed ones get a row, and the collapsed ones get none while a first group is cut; within each tier rows are added one per group in turn, so the budget is
-// shared rather than spent on one group, and a group with rows left over ends with its truncation
-// line. A group with no rows is omitted; one whose rows were all cut is not. When the budget cannot
-// hold even the groups' fixed text, collapsed groups are dropped from the last, then first groups,
-// so the result never exceeds the budget.
+// collapsed ones get a row, and the collapsed ones get none while a first group is cut; within each
+// tier rows are added one per group in turn, so the budget is shared rather than spent on one
+// group, and a group with rows left over ends with its truncation line. A group with no rows is
+// omitted; one whose rows were all cut is not. When the budget cannot hold even the groups' fixed
+// text, collapsed groups are dropped from the last, then first groups, so the result never exceeds
+// the budget.
 func renderGroups(groups []verdictGroup, budget int) string {
 	reserve := len(truncationLine(1 << 30)) // the longest truncation line a group can need
 	fixed := func(g verdictGroup) int { return len(g.open) + len(g.close) + reserve }

@@ -83,6 +83,9 @@ const (
 	// EnvServerURL is the GitHub server base (github.com or GHES). Tier 1/2 build
 	// API/Pages URLs from it.
 	EnvServerURL = "GITHUB_SERVER_URL"
+	// EnvRunID is the id of the workflow run, which the surfaces link and the report artifact is
+	// downloaded by.
+	EnvRunID = "GITHUB_RUN_ID"
 	// EnvWorkspace is the checkout root. Tier 0 makes annotation file paths
 	// repo-relative to it so the GitHub UI can anchor them to the right file.
 	EnvWorkspace = "GITHUB_WORKSPACE"
@@ -102,6 +105,9 @@ type Toggles struct {
 	DisablePRComment bool
 	// DisableIssue turns off the Tier 1 pinned-Issue dashboard.
 	DisableIssue bool
+	// ReportArtifact is the name the workflow's own upload step gives the report files, as the
+	// surfaces point to it. Empty means the surfaces name no artifact.
+	ReportArtifact string
 }
 
 // OptIn interprets an opt-IN switch value: only "true" or "1" enables it, so absent or empty
@@ -136,6 +142,11 @@ type Env struct {
 	ServerURL string
 	// Workspace is GITHUB_WORKSPACE (checkout root for repo-relative annotation paths).
 	Workspace string
+	// RunID is GITHUB_RUN_ID ("" outside a run).
+	RunID string
+	// ReportArtifact is the name the workflow's own upload step gives the report files ("" means
+	// the surfaces name no artifact).
+	ReportArtifact string
 	// PagesOptIn is true when the Tier 2 opt-in (Toggles.Pages) is enabled.
 	PagesOptIn bool
 	// CodeScanningEnabled is true when the SARIF → code-scanning surface is enabled
@@ -176,6 +187,8 @@ func DetectEnv(t Toggles) Env {
 		EventName:       os.Getenv(EnvEventName),
 		ServerURL:       os.Getenv(EnvServerURL),
 		Workspace:       os.Getenv(EnvWorkspace),
+		RunID:           os.Getenv(EnvRunID),
+		ReportArtifact:  t.ReportArtifact,
 		PagesOptIn:      t.Pages,
 
 		CodeScanningEnabled: !t.DisableCodeScanning,

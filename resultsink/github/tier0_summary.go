@@ -53,6 +53,9 @@ type Tier0Summary struct {
 	// so the GitHub UI anchors them to the right file. Defaults from
 	// $GITHUB_WORKSPACE.
 	Workspace string
+	// run names the run and its report artifact for the links the summary carries; the zero value
+	// (a Tier0Summary built outside NewTier0Summary) carries none.
+	run runRef
 }
 
 // Compile-time assurance that Tier0Summary implements the sink contract.
@@ -66,6 +69,7 @@ func NewTier0Summary(env Env) *Tier0Summary {
 		SummaryPath: env.StepSummaryPath,
 		Annotations: os.Stdout,
 		Workspace:   env.Workspace,
+		run:         runRefOf(env),
 	}
 }
 
@@ -99,7 +103,7 @@ func (s *Tier0Summary) writeSummary(res Result) error {
 	}
 	defer func() { _ = f.Close() }()
 
-	if _, err := io.WriteString(f, renderSummary(res.Report, res.DependencyFetch)); err != nil {
+	if _, err := io.WriteString(f, renderSummaryFor(res.Report, res.DependencyFetch, s.run, summaryMaxLen)); err != nil {
 		return fmt.Errorf("resultsink/github: write step summary: %w", err)
 	}
 	return nil
@@ -234,6 +238,12 @@ func (c counts) groundedSafe() int { return c.notExploitable + c.disqualified }
 // the five deterministic verdicts (inv. 5). fetch is the run's dependency fetch outcomes,
 // which name registries: the job summary is the one surface that renders them.
 func renderSummary(r report.Report, fetch []resultsink.DependencyFetchNote) string {
+	return renderSummaryFor(r, fetch, runRef{}, summaryMaxLen)
+}
+
+// renderSummaryFor is renderSummary for a run: it links the run and its report artifact, names the
+// advisories of every verdict group, and cuts those tables by row to keep the summary under limit.
+func renderSummaryFor(r report.Report, fetch []resultsink.DependencyFetchNote, run runRef, limit int) string {
 	c := tally(r)
 	var b strings.Builder
 
@@ -258,6 +268,7 @@ func renderSummary(r report.Report, fetch []resultsink.DependencyFetchNote) stri
 		fmt.Fprintf(&b, "**Analyzer:** `%s`  \n", v)
 	}
 	b.WriteString(modeLine(r))
+	b.WriteString(run.line())
 	b.WriteString("\n")
 
 	b.WriteString(reportHeadline(r, c))
@@ -275,10 +286,11 @@ func renderSummary(r report.Report, fetch []resultsink.DependencyFetchNote) stri
 	b.WriteString(countsTable(c))
 	b.WriteString(undeterminedCauseTable(c))
 
+	var groups []verdictGroup
 	if c.candidate > 0 {
-		b.WriteString("### Call path found\n\n")
-		b.WriteString("These advisories have a call path to the vulnerable code. A call path is **not** a proof of exploitability: proving it requires observing the path execute, which this scan does not do.\n\n")
-		b.WriteString("| Advisory | Package | Call path |\n|---|---|---|\n")
+		g := verdictGroup{open: "### Call path found\n\n" +
+			"These advisories have a call path to the vulnerable code. A call path is **not** a proof of exploitability: proving it requires observing the path execute, which this scan does not do.\n\n" +
+			"| Advisory | Package | Call path |\n|---|---|---|\n", close: "\n", first: true}
 		for _, f := range candidates(r) {
 			pkg := "—"
 			if f.Package != nil {
@@ -288,24 +300,24 @@ func renderSummary(r report.Report, fetch []resultsink.DependencyFetchNote) stri
 			if path == "" {
 				path = "—"
 			}
-			fmt.Fprintf(&b, "| `%s` | %s | %s |\n", f.Advisory.ID, pkg, mdCell(path))
+			g.rows = append(g.rows, fmt.Sprintf("| `%s` | %s | %s |\n", f.Advisory.ID, pkg, mdCell(path)))
 		}
-		b.WriteString("\n")
+		groups = append(groups, g)
 	}
 
 	if absent := rangeAbsent(r); len(absent) > 0 {
-		b.WriteString("### Call path found, with no version range to check\n\n")
+		g := verdictGroup{open: "### Call path found, with no version range to check\n\n", close: "\n", first: true}
 		for _, f := range absent {
-			fmt.Fprintf(&b, "- %s\n", rangeAbsentLine(f))
+			g.rows = append(g.rows, fmt.Sprintf("- %s\n", rangeAbsentLine(f)))
 		}
-		b.WriteString("\n")
+		groups = append(groups, g)
 	}
+	groups = append(groups, namedGroups(r)...)
 
 	// Methodology, last and collapsed: it qualifies nothing above it, so it must not sit
-	// between the reader and the results.
-	b.WriteString(limitsFooter(r))
-
-	return b.String()
+	// between the reader and the results. The For agents block is a pointer, not a result, and
+	// sits just above it.
+	return assembleBody(b.String(), groups, run.agentsBlock()+limitsFooter(r), limit)
 }
 
 // modeLine names the strictness the run adjudicated under and where it was stated, "" for a report

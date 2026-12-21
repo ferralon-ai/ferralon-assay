@@ -37,6 +37,7 @@ type Tier1PRComment struct {
 	client   *apiClient
 	prNumber int
 	marker   string
+	run      runRef
 }
 
 var _ resultsink.ResultSink = (*Tier1PRComment)(nil)
@@ -50,6 +51,7 @@ func NewTier1PRComment(env Env, httpClient *http.Client) *Tier1PRComment {
 		client:   newAPIClient(env, httpClient),
 		prNumber: env.PRNumber,
 		marker:   PRCommentMarker,
+		run:      runRefOf(env),
 	}
 }
 
@@ -61,7 +63,7 @@ func (s *Tier1PRComment) Publish(ctx context.Context, res Result) error {
 		return nil
 	}
 
-	body := withMarker(s.marker, renderTier1Body(res.Report))
+	body := withMarker(s.marker, renderTier1BodyFor(res.Report, s.run, bodyMaxLen))
 
 	existingID, err := s.findMarkedComment(ctx)
 	if err != nil {

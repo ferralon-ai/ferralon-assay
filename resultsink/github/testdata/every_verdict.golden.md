@@ -33,6 +33,38 @@ These advisories have a call path to the vulnerable code. A call path is **not**
 |---|---|---|
 | `CVE-2023-0001` | `golang.org/x/text@v0.3.6` | net/http.Handler → text.Vuln |
 
+<details>
+<summary>Exposure ruled out for this scan scope (not_exploitable): 1</summary>
+
+| Advisory | Package | Ground |
+|---|---|---|
+| `CVE-2023-0002` | `golang.org/x/text@v0.3.6` | Vulnerable symbol absent from what this build contains. |
+
+</details>
+
+<details>
+<summary>Outside the affected range (disqualified): 1</summary>
+
+| Advisory | Package | Evidence |
+|---|---|---|
+| `CVE-2023-0003` | `golang.org/x/text@v0.3.6` | Installed `v0.3.6` is outside the affected range. |
+
+</details>
+
+<details>
+<summary>Exposure assessment incomplete (undetermined): 6</summary>
+
+| Advisory | Package | Cause |
+|---|---|---|
+| `CVE-2023-0100` | — | Scan didn't complete (`scan_cut_short`) |
+| `CVE-2023-0101` | — | Scan didn't complete (`scan_cut_short`) |
+| `CVE-2023-0102` | — | Missing build context (`package_version_unresolved`) |
+| `CVE-2023-0103` | — | Engine can't decide yet (`refutation_withheld`) |
+| `CVE-2023-0104` | — | Depends on toolchain or configuration (`go_toolchain_not_scanned`) |
+| `CVE-2023-0105` | — | Other (needs review) (`some_new_reason`) |
+
+</details>
+
 
 --- annotations ---
 ::warning file=go.mod::CVE-2023-0001 (golang.org/x/text@v0.3.6): call path found (reachable_candidate) — net/http.Handler → text.Vuln. A candidate for exploitability, not a proof. Review the evidence, and the fix PR when available.

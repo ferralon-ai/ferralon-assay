@@ -21,6 +21,12 @@ import (
 // pinned-issue dashboard: a headline, a per-verdict counts table, and a per-candidate
 // table when any candidate exists. It is deterministic (no wall-clock, stable order).
 func renderTier1Body(r report.Report) string {
+	return renderTier1BodyFor(r, runRef{}, bodyMaxLen)
+}
+
+// renderTier1BodyFor is renderTier1Body for a run: it links the run and its report artifact, names
+// the advisories of every verdict group, and cuts those tables by row to keep the body under limit.
+func renderTier1BodyFor(r report.Report, run runRef, limit int) string {
 	c := tally(r)
 	var b strings.Builder
 
@@ -42,6 +48,7 @@ func renderTier1Body(r report.Report) string {
 		fmt.Fprintf(&b, "**Analyzer:** `%s`  \n", v)
 	}
 	b.WriteString(modeLine(r))
+	b.WriteString(run.line())
 	b.WriteString("\n")
 
 	b.WriteString(reportHeadline(r, c))
@@ -58,14 +65,15 @@ func renderTier1Body(r report.Report) string {
 	b.WriteString(countsTable(c))
 	b.WriteString(undeterminedCauseTable(c))
 
+	var groups []verdictGroup
 	if c.candidate > 0 {
-		cands := candidates(r)
-		b.WriteString("### Call path found\n\n")
-		b.WriteString("These advisories have a call path to the vulnerable code. A call path is **not** a proof of exploitability: proving it requires observing the path execute, which this scan does not do.\n\n")
-		b.WriteString("> [!NOTE]\n")
-		b.WriteString("> **Reachability grade** is evidence strength, not a verdict — `attacker_tainted` ranks above `control_flow_only`, but neither grade proves this code can be exploited. **EPSS/KEV** describe how often the CVE is exploited *in the wild* across all software, not whether this codebase calls the vulnerable path.\n\n")
-		b.WriteString("| Advisory | Package | Grade | Entry point | EPSS | KEV | Call path |\n|---|---|---|---|---|---|---|\n")
-		for _, f := range cands {
+		g := verdictGroup{close: "\n", first: true}
+		g.open = "### Call path found\n\n" +
+			"These advisories have a call path to the vulnerable code. A call path is **not** a proof of exploitability: proving it requires observing the path execute, which this scan does not do.\n\n" +
+			"> [!NOTE]\n" +
+			"> **Reachability grade** is evidence strength, not a verdict — `attacker_tainted` ranks above `control_flow_only`, but neither grade proves this code can be exploited. **EPSS/KEV** describe how often the CVE is exploited *in the wild* across all software, not whether this codebase calls the vulnerable path.\n\n" +
+			"| Advisory | Package | Grade | Entry point | EPSS | KEV | Call path |\n|---|---|---|---|---|---|---|\n"
+		for _, f := range candidates(r) {
 			pkg := "—"
 			if f.Package != nil {
 				pkg = mdCell(mdCode(f.Package.Label()))
@@ -74,7 +82,7 @@ func renderTier1Body(r report.Report) string {
 			if path == "" {
 				path = "—"
 			}
-			fmt.Fprintf(&b, "| `%s` | %s | %s | %s | %s | %s | %s |\n",
+			g.rows = append(g.rows, fmt.Sprintf("| `%s` | %s | %s | %s | %s | %s | %s |\n",
 				f.Advisory.ID,
 				pkg,
 				gradeCell(f.Evidence.Grade),
@@ -82,16 +90,16 @@ func renderTier1Body(r report.Report) string {
 				epssCell(f.Priority),
 				kevCell(f.Priority),
 				mdCell(path),
-			)
+			))
 		}
-		b.WriteString("\n")
+		groups = append(groups, g)
 	}
+	groups = append(groups, namedGroups(r)...)
 
 	// The same collapsed footer the Tier-0 panel renders, from the same helper: an
-	// inherent limit must read identically wherever a customer meets it.
-	b.WriteString(limitsFooter(r))
-
-	return b.String()
+	// inherent limit must read identically wherever a customer meets it. The For agents block
+	// sits just above it.
+	return assembleBody(b.String(), groups, run.agentsBlock()+limitsFooter(r), limit)
 }
 
 // partialityCallout renders the steps of the analysis that did not run as a GitHub
